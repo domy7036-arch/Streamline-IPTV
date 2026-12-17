@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
 fun App() {
     var profile by remember { mutableStateOf<String?>(null) }
     BackHandler(enabled = profile != null) { profile = null }
-    Box(Modifier.fillMaxSize().background(Ink)) {
+    Box(Modifier.fillMaxSize().background(Ink).padding(horizontal = 48.dp, vertical = 27.dp)) {
         val p = profile
         if (p == null) Profiles { profile = it } else Home(p)
     }
