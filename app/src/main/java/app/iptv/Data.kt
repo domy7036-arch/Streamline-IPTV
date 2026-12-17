@@ -1,6 +1,7 @@
 package app.iptv
 
 import android.content.Context
+import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -9,6 +10,7 @@ import java.net.URLEncoder
 
 data class Login(val server: String, val user: String, val pass: String)
 data class Cat(val id: String, val name: String)
+data class Profile(val id: String, val name: String, val color: Int)
 data class Chan(val id: String, val num: Int, val name: String, val cat: String, val icon: String)
 
 object Store {
@@ -25,11 +27,34 @@ object Store {
     }
 
     fun clear(c: Context) {
-        prefs(c).edit().clear().apply()
+        prefs(c).edit().remove("server").remove("user").remove("pass").apply()
+    }
+}
+
+object ProfileStore {
+    private fun prefs(c: Context) = c.getSharedPreferences("iptv", Context.MODE_PRIVATE)
+
+    fun load(c: Context): List<Profile> {
+        val s = prefs(c).getString("profiles", null) ?: return listOf(Profile("p1", "You", 0))
+        val a = JSONArray(s)
+        val list = (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            Profile(o.getString("id"), o.getString("name"), o.optInt("color"))
+        }
+        return if (list.isEmpty()) listOf(Profile("p1", "You", 0)) else list
+    }
+
+    fun save(c: Context, list: List<Profile>) {
+        val a = JSONArray()
+        list.forEach { a.put(JSONObject().put("id", it.id).put("name", it.name).put("color", it.color)) }
+        prefs(c).edit().putString("profiles", a.toString()).apply()
     }
 }
 
 object Xtream {
+    fun liveUrl(l: Login, id: String, ext: String): String =
+        base(l.server) + "/live/" + Uri.encode(l.user) + "/" + Uri.encode(l.pass) + "/" + id + "." + ext
+
     fun base(server: String): String {
         var s = server.trim().trimEnd('/')
         if (!s.startsWith("http://") && !s.startsWith("https://")) s = "http://$s"

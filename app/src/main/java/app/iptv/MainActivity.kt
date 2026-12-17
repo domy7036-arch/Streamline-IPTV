@@ -20,10 +20,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -32,15 +32,27 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 val Ink = Color(0xFF08090C)
 val Blue = Color(0xFF3D8BFF)
 val Muted = Color(0xFFA9B0BF)
 val Panel = Color(0xFF12151C)
 val Raised = Color(0xFF1C202A)
+val Palette = listOf(Blue, Color(0xFF8CB8FF), Color(0xFF2A6FE0), Color(0xFFC5CCDC), Color(0xFF9AA3B8))
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,18 +65,98 @@ class MainActivity : ComponentActivity() {
 fun App() {
     val ctx = LocalContext.current
     var login by remember { mutableStateOf(Store.load(ctx)) }
-    var profile by remember { mutableStateOf<String?>(null) }
-    BackHandler(enabled = profile != null) { profile = null }
-    Box(Modifier.fillMaxSize().background(Ink).padding(horizontal = 48.dp, vertical = 27.dp)) {
-        val l = login
-        val p = profile
-        when {
-            l == null -> LoginScreen { login = it }
-            p == null -> Profiles { profile = it }
-            else -> Home(p, l) {
-                Store.clear(ctx)
-                login = null
-                profile = null
+    var profiles by remember { mutableStateOf(ProfileStore.load(ctx)) }
+    var profile by remember { mutableStateOf<Profile?>(null) }
+    var mode by remember { mutableStateOf("pick") }
+    var editTarget by remember { mutableStateOf<Profile?>(null) }
+    var playing by remember { mutableStateOf<Chan?>(null) }
+    var cats by remember { mutableStateOf<List<Cat>>(emptyList()) }
+    var chans by remember { mutableStateOf<List<Chan>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var err by remember { mutableStateOf<String?>(null) }
+    var updated by remember { mutableStateOf("") }
+    var reload by remember { mutableStateOf(0) }
+    val l = login
+
+    LaunchedEffect(l, reload) {
+        if (l != null) {
+            loading = true
+            err = null
+            try {
+                val r = withContext(Dispatchers.IO) { Pair(Xtream.liveCats(l), Xtream.liveStreams(l)) }
+                cats = r.first
+                chans = r.second
+                updated = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            } catch (e: Exception) {
+                err = e.message ?: "Could not load channels"
+            }
+            loading = false
+        }
+    }
+
+    BackHandler(enabled = playing != null) { playing = null }
+    BackHandler(enabled = playing == null && profile != null) { profile = null }
+    BackHandler(enabled = playing == null && profile == null && mode != "pick") {
+        mode = if (mode == "edit") "manage" else "pick"
+    }
+
+    val p = profile
+    val pl = playing
+    Box(Modifier.fillMaxSize().background(Ink)) {
+        if (l != null && pl != null) {
+            PlayerScreen(l, pl)
+        } else {
+            Box(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp)) {
+                when {
+                    l == null -> LoginScreen { login = it }
+                    p != null -> Home(p, cats, chans, loading, err, updated, { reload++ }, { playing = it }) {
+                        Store.clear(ctx)
+                        login = null
+                        profile = null
+                        cats = emptyList()
+                        chans = emptyList()
+                    }
+                    mode == "edit" -> ProfileEditor(
+                        target = editTarget,
+                        canDelete = editTarget != null && profiles.size > 1,
+                        onSave = { name, color ->
+                            val t = editTarget
+                            profiles = if (t == null) {
+                                profiles + Profile(System.currentTimeMillis().toString(), name, color)
+                            } else {
+                                profiles.map { if (it.id == t.id) Profile(t.id, name, color) else it }
+                            }
+                            ProfileStore.save(ctx, profiles)
+                            mode = "manage"
+                        },
+                        onDelete = {
+                            val t = editTarget
+                            if (t != null) {
+                                profiles = profiles.filter { it.id != t.id }
+                                ProfileStore.save(ctx, profiles)
+                            }
+                            mode = "manage"
+                        },
+                        onCancel = { mode = "manage" }
+                    )
+                    else -> Profiles(
+                        profiles = profiles,
+                        managing = mode == "manage",
+                        onPick = {
+                            if (mode == "manage") {
+                                editTarget = it
+                                mode = "edit"
+                            } else {
+                                profile = it
+                            }
+                        },
+                        onAdd = {
+                            editTarget = null
+                            mode = "edit"
+                        },
+                        onManage = { mode = if (mode == "manage") "pick" else "manage" }
+                    )
+                }
             }
         }
     }
@@ -149,25 +241,34 @@ fun PrimaryButton(label: String, onClick: () -> Unit) {
             .clip(RoundedCornerShape(50))
             .background(if (focused) Blue else Raised)
             .clickable(onClick = onClick)
-            .padding(horizontal = 40.dp, vertical = 14.dp)
+            .padding(horizontal = 36.dp, vertical = 14.dp)
     ) {
         Text(label, color = if (focused) Ink else Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
-fun Profiles(onPick: (String) -> Unit) {
+fun Profiles(
+    profiles: List<Profile>,
+    managing: Boolean,
+    onPick: (Profile) -> Unit,
+    onAdd: () -> Unit,
+    onManage: () -> Unit
+) {
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Text("Who’s watching?", color = Color.White, fontSize = 44.sp, fontWeight = FontWeight.ExtraBold)
-        Spacer(Modifier.height(48.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(48.dp)) {
-            listOf("You", "Family", "Kids").forEach { name -> Tile(name) { onPick(name) } }
+        Text(if (managing) "Manage profiles" else "Who’s watching?", color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(40.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            profiles.forEach { p -> Tile(p.name, Palette[p.color % Palette.size], managing) { onPick(p) } }
+            if (profiles.size < 5) Tile("Add profile", null, false) { onAdd() }
         }
+        Spacer(Modifier.height(36.dp))
+        PrimaryButton(if (managing) "Done" else "Manage profiles") { onManage() }
     }
 }
 
 @Composable
-fun Tile(name: String, onClick: () -> Unit) {
+fun Tile(name: String, color: Color?, edit: Boolean, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Column(
         Modifier
@@ -178,47 +279,88 @@ fun Tile(name: String, onClick: () -> Unit) {
     ) {
         Box(
             Modifier
-                .size(140.dp)
+                .size(112.dp)
                 .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(Color(0xFF8CB8FF), Blue)))
-                .border(if (focused) 5.dp else 0.dp, Color.White, CircleShape),
+                .background(color ?: Color.Transparent)
+                .border(if (focused) 5.dp else if (color == null) 2.dp else 0.dp, if (focused) Color.White else Muted, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            Text(name.first().toString(), color = Ink, fontSize = 56.sp, fontWeight = FontWeight.ExtraBold)
+            Text(if (color == null) "+" else name.first().uppercase(), color = if (color == null) Muted else Ink, fontSize = 46.sp, fontWeight = FontWeight.ExtraBold)
         }
-        Spacer(Modifier.height(14.dp))
-        Text(name, color = if (focused) Color.White else Muted, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(12.dp))
+        Text(name, color = if (focused) Color.White else Muted, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (edit) Text("Edit", color = Blue, fontSize = 16.sp)
     }
 }
 
 @Composable
-fun Home(name: String, login: Login, onSignOut: () -> Unit) {
-    var tab by remember { mutableStateOf("Home") }
-    var cats by remember { mutableStateOf<List<Cat>>(emptyList()) }
-    var chans by remember { mutableStateOf<List<Chan>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var err by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(login) {
-        try {
-            val r = withContext(Dispatchers.IO) { Pair(Xtream.liveCats(login), Xtream.liveStreams(login)) }
-            cats = r.first
-            chans = r.second
-        } catch (e: Exception) {
-            err = e.message ?: "Could not load channels"
+fun ProfileEditor(
+    target: Profile?,
+    canDelete: Boolean,
+    onSave: (String, Int) -> Unit,
+    onDelete: () -> Unit,
+    onCancel: () -> Unit
+) {
+    var name by remember { mutableStateOf(target?.name ?: "") }
+    var color by remember { mutableStateOf(target?.color ?: 0) }
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Text(if (target == null) "New profile" else "Edit profile", color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(28.dp))
+        Field("Name", name, { if (it.length <= 14) name = it })
+        Text("Color", color = Muted, fontSize = 16.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Palette.forEachIndexed { i, c -> Swatch(c, i == color) { color = i } }
         }
-        loading = false
+        Spacer(Modifier.height(28.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            PrimaryButton("Save") { if (name.isNotBlank()) onSave(name.trim(), color) }
+            PrimaryButton("Cancel") { onCancel() }
+            if (canDelete) PrimaryButton("Delete") { onDelete() }
+        }
     }
+}
+
+@Composable
+fun Swatch(c: Color, selected: Boolean, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .onFocusChanged { focused = it.isFocused }
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(c)
+            .border(if (focused || selected) 4.dp else 0.dp, Color.White, CircleShape)
+            .clickable(onClick = onClick)
+    )
+}
+
+@Composable
+fun Home(
+    profile: Profile,
+    cats: List<Cat>,
+    chans: List<Chan>,
+    loading: Boolean,
+    err: String?,
+    updated: String,
+    onRefresh: () -> Unit,
+    onPlay: (Chan) -> Unit,
+    onSignOut: () -> Unit
+) {
+    var tab by remember { mutableStateOf("Home") }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             listOf("Home", "Live TV", "Shows", "Movies").forEach { t -> TabPill(t, t == tab) { tab = t } }
             Spacer(Modifier.weight(1f))
+            Text(if (loading) "Updating…" else if (updated.isNotEmpty()) "Updated $updated" else "", color = Muted, fontSize = 16.sp)
+            TabPill("Refresh", false) { onRefresh() }
             TabPill("Sign out", false) { onSignOut() }
         }
         Spacer(Modifier.height(24.dp))
         if (tab == "Live TV") {
-            LiveScreen(cats, chans, loading, err)
+            LiveScreen(cats, chans, loading, err, onPlay)
         } else {
-            Text("Hi $name — $tab comes in a later version.", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Text("Hi ${profile.name} — $tab comes in a later version.", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
             Text(if (loading) "Loading your channels…" else "${chans.size} live channels loaded.", color = Muted, fontSize = 20.sp)
         }
@@ -236,17 +378,17 @@ fun TabPill(label: String, selected: Boolean, onClick: () -> Unit) {
             .clip(RoundedCornerShape(50))
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 22.dp, vertical = 10.dp)
+            .padding(horizontal = 18.dp, vertical = 8.dp)
     ) {
-        Text(label, color = fg, fontSize = 20.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+        Text(label, color = fg, fontSize = 18.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
     }
 }
 
 @Composable
-fun LiveScreen(cats: List<Cat>, chans: List<Chan>, loading: Boolean, err: String?) {
-    if (loading) {
+fun LiveScreen(cats: List<Cat>, chans: List<Chan>, loading: Boolean, err: String?, onPlay: (Chan) -> Unit) {
+    if (loading && chans.isEmpty()) {
         Text("Loading channels…", color = Muted, fontSize = 24.sp)
-    } else if (err != null) {
+    } else if (err != null && chans.isEmpty()) {
         Text("Could not load channels: $err", color = Color(0xFFFF8A80), fontSize = 20.sp)
     } else {
         var sel by remember { mutableStateOf<String?>(null) }
@@ -258,7 +400,7 @@ fun LiveScreen(cats: List<Cat>, chans: List<Chan>, loading: Boolean, err: String
             }
             Spacer(Modifier.width(28.dp))
             LazyColumn(Modifier.weight(1f).fillMaxHeight()) {
-                items(list) { c -> ChanRow(c) }
+                items(list) { c -> ChanRow(c) { onPlay(c) } }
             }
         }
     }
@@ -293,7 +435,7 @@ fun CatRow(label: String, selected: Boolean, onFocus: () -> Unit) {
 }
 
 @Composable
-fun ChanRow(c: Chan) {
+fun ChanRow(c: Chan, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Row(
         Modifier
@@ -303,7 +445,7 @@ fun ChanRow(c: Chan) {
             .onFocusChanged { focused = it.isFocused }
             .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(12.dp))
             .background(Panel)
-            .clickable { }
+            .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -317,5 +459,71 @@ fun ChanRow(c: Chan) {
             style = TextStyle(textDirection = TextDirection.Content),
             modifier = Modifier.weight(1f)
         )
+    }
+}
+
+@Composable
+fun PlayerScreen(login: Login, chan: Chan) {
+    val ctx = LocalContext.current
+    val view = LocalView.current
+    var attempt by remember { mutableStateOf(0) }
+    var failed by remember { mutableStateOf(false) }
+    val exo = remember {
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent("Mozilla/5.0")
+            .setAllowCrossProtocolRedirects(true)
+        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+    }
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                if (attempt == 0) attempt = 1 else failed = true
+            }
+        }
+        exo.addListener(listener)
+        onDispose {
+            view.keepScreenOn = false
+            exo.removeListener(listener)
+            exo.release()
+        }
+    }
+    LaunchedEffect(attempt) {
+        failed = false
+        exo.setMediaItem(MediaItem.fromUri(Xtream.liveUrl(login, chan.id, if (attempt == 0) "ts" else "m3u8")))
+        exo.prepare()
+        exo.playWhenReady = true
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        AndroidView(
+            factory = { c ->
+                PlayerView(c).apply {
+                    useController = false
+                    player = exo
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+        Text(
+            chan.name,
+            color = Color.White,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = TextStyle(textDirection = TextDirection.Content),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(32.dp)
+                .background(Color(0x99000000), RoundedCornerShape(10.dp))
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+        if (failed) {
+            Text(
+                "This channel could not be played. Press Back.",
+                color = Color(0xFFFF8A80),
+                fontSize = 24.sp,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
     }
 }
