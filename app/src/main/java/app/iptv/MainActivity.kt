@@ -6,7 +6,21 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -76,6 +90,12 @@ fun App() {
     var err by remember { mutableStateOf<String?>(null) }
     var updated by remember { mutableStateOf("") }
     var reload by remember { mutableStateOf(0) }
+    var tab by remember { mutableStateOf("Home") }
+    var liveSel by remember { mutableStateOf<String?>(null) }
+    var playList by remember { mutableStateOf<List<Chan>>(emptyList()) }
+    var restoreId by remember { mutableStateOf<String?>(null) }
+    val chanState = rememberLazyListState()
+    val catState = rememberLazyListState()
     val l = login
 
     LaunchedEffect(l, reload) {
@@ -94,7 +114,10 @@ fun App() {
         }
     }
 
-    BackHandler(enabled = playing != null) { playing = null }
+    BackHandler(enabled = playing != null) {
+        restoreId = playing?.id
+        playing = null
+    }
     BackHandler(enabled = playing == null && profile != null) { profile = null }
     BackHandler(enabled = playing == null && profile == null && mode != "pick") {
         mode = if (mode == "edit") "manage" else "pick"
@@ -104,12 +127,24 @@ fun App() {
     val pl = playing
     Box(Modifier.fillMaxSize().background(Ink)) {
         if (l != null && pl != null) {
-            PlayerScreen(l, pl)
+            PlayerScreen(l, pl) { d ->
+                val i = playList.indexOfFirst { it.id == pl.id }
+                val j = i + d
+                if (i >= 0 && j >= 0 && j < playList.size) playing = playList[j]
+            }
         } else {
             Box(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp)) {
                 when {
                     l == null -> LoginScreen { login = it }
-                    p != null -> Home(p, cats, chans, loading, err, updated, { reload++ }, { playing = it }) {
+                    p != null -> Home(
+                        p, cats, chans, loading, err, updated,
+                        tab, { tab = it }, liveSel, { liveSel = it }, chanState, catState,
+                        restoreId, { restoreId = null }, { reload++ },
+                        { c, list ->
+                            playList = list
+                            playing = c
+                        }
+                    ) {
                         Store.clear(ctx)
                         login = null
                         profile = null
@@ -343,14 +378,21 @@ fun Home(
     loading: Boolean,
     err: String?,
     updated: String,
+    tab: String,
+    onTab: (String) -> Unit,
+    sel: String?,
+    onSel: (String?) -> Unit,
+    chanState: LazyListState,
+    catState: LazyListState,
+    restoreId: String?,
+    onRestored: () -> Unit,
     onRefresh: () -> Unit,
-    onPlay: (Chan) -> Unit,
+    onPlay: (Chan, List<Chan>) -> Unit,
     onSignOut: () -> Unit
 ) {
-    var tab by remember { mutableStateOf("Home") }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf("Home", "Live TV", "Shows", "Movies").forEach { t -> TabPill(t, t == tab) { tab = t } }
+            listOf("Home", "Live TV", "Shows", "Movies").forEach { t -> TabPill(t, t == tab) { onTab(t) } }
             Spacer(Modifier.weight(1f))
             Text(if (loading) "Updating…" else if (updated.isNotEmpty()) "Updated $updated" else "", color = Muted, fontSize = 16.sp)
             TabPill("Refresh", false) { onRefresh() }
@@ -358,7 +400,7 @@ fun Home(
         }
         Spacer(Modifier.height(24.dp))
         if (tab == "Live TV") {
-            LiveScreen(cats, chans, loading, err, onPlay)
+            LiveScreen(cats, chans, loading, err, sel, onSel, chanState, catState, restoreId, onRestored, onPlay)
         } else {
             Text("Hi ${profile.name} — $tab comes in a later version.", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
@@ -385,22 +427,39 @@ fun TabPill(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-fun LiveScreen(cats: List<Cat>, chans: List<Chan>, loading: Boolean, err: String?, onPlay: (Chan) -> Unit) {
+fun LiveScreen(
+    cats: List<Cat>,
+    chans: List<Chan>,
+    loading: Boolean,
+    err: String?,
+    sel: String?,
+    onSel: (String?) -> Unit,
+    chanState: LazyListState,
+    catState: LazyListState,
+    restoreId: String?,
+    onRestored: () -> Unit,
+    onPlay: (Chan, List<Chan>) -> Unit
+) {
     if (loading && chans.isEmpty()) {
         Text("Loading channels…", color = Muted, fontSize = 24.sp)
     } else if (err != null && chans.isEmpty()) {
         Text("Could not load channels: $err", color = Color(0xFFFF8A80), fontSize = 20.sp)
     } else {
-        var sel by remember { mutableStateOf<String?>(null) }
         val list = remember(sel, chans) { if (sel == null) chans else chans.filter { it.cat == sel } }
+        LaunchedEffect(restoreId) {
+            if (restoreId != null) {
+                val i = list.indexOfFirst { it.id == restoreId }
+                if (i >= 0) chanState.scrollToItem(i)
+            }
+        }
         Row(Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.width(300.dp).fillMaxHeight()) {
-                item { CatRow("All channels", sel == null) { sel = null } }
-                items(cats) { c -> CatRow(c.name, sel == c.id) { sel = c.id } }
+            LazyColumn(Modifier.width(300.dp).fillMaxHeight(), state = catState) {
+                item { CatRow("All channels", sel == null) { onSel(null) } }
+                items(cats) { c -> CatRow(c.name, sel == c.id) { onSel(c.id) } }
             }
             Spacer(Modifier.width(28.dp))
-            LazyColumn(Modifier.weight(1f).fillMaxHeight()) {
-                items(list) { c -> ChanRow(c) { onPlay(c) } }
+            LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = chanState) {
+                items(list) { c -> ChanRow(c, c.id == restoreId, onRestored) { onPlay(c, list) } }
             }
         }
     }
@@ -435,8 +494,18 @@ fun CatRow(label: String, selected: Boolean, onFocus: () -> Unit) {
 }
 
 @Composable
-fun ChanRow(c: Chan, onClick: () -> Unit) {
+fun ChanRow(c: Chan, restore: Boolean, onRestored: () -> Unit, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
+    val fr = remember { FocusRequester() }
+    LaunchedEffect(restore) {
+        if (restore) {
+            try {
+                fr.requestFocus()
+            } catch (e: Exception) {
+            }
+            onRestored()
+        }
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -445,6 +514,7 @@ fun ChanRow(c: Chan, onClick: () -> Unit) {
             .onFocusChanged { focused = it.isFocused }
             .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(12.dp))
             .background(Panel)
+            .focusRequester(fr)
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -463,11 +533,13 @@ fun ChanRow(c: Chan, onClick: () -> Unit) {
 }
 
 @Composable
-fun PlayerScreen(login: Login, chan: Chan) {
+fun PlayerScreen(login: Login, chan: Chan, onStep: (Int) -> Unit) {
     val ctx = LocalContext.current
     val view = LocalView.current
-    var attempt by remember { mutableStateOf(0) }
-    var failed by remember { mutableStateOf(false) }
+    var attempt by remember(chan.id) { mutableStateOf(0) }
+    var failed by remember(chan.id) { mutableStateOf(false) }
+    var showTitle by remember(chan.id) { mutableStateOf(true) }
+    val fr = remember { FocusRequester() }
     val exo = remember {
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent("Mozilla/5.0")
@@ -476,25 +548,61 @@ fun PlayerScreen(login: Login, chan: Chan) {
     }
     DisposableEffect(Unit) {
         view.keepScreenOn = true
+        onDispose {
+            view.keepScreenOn = false
+            exo.release()
+        }
+    }
+    DisposableEffect(chan.id) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 if (attempt == 0) attempt = 1 else failed = true
             }
         }
         exo.addListener(listener)
-        onDispose {
-            view.keepScreenOn = false
-            exo.removeListener(listener)
-            exo.release()
-        }
+        onDispose { exo.removeListener(listener) }
     }
-    LaunchedEffect(attempt) {
+    LaunchedEffect(chan.id, attempt) {
         failed = false
         exo.setMediaItem(MediaItem.fromUri(Xtream.liveUrl(login, chan.id, if (attempt == 0) "ts" else "m3u8")))
         exo.prepare()
         exo.playWhenReady = true
     }
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    LaunchedEffect(chan.id) {
+        showTitle = true
+        delay(2000)
+        showTitle = false
+    }
+    LaunchedEffect(Unit) {
+        try {
+            fr.requestFocus()
+        } catch (e: Exception) {
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(fr)
+            .focusable()
+            .onKeyEvent { e ->
+                if (e.type == KeyEventType.KeyDown) {
+                    when (e.key) {
+                        Key.DirectionUp -> {
+                            onStep(1)
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            onStep(-1)
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
+    ) {
         AndroidView(
             factory = { c ->
                 PlayerView(c).apply {
@@ -505,21 +613,27 @@ fun PlayerScreen(login: Login, chan: Chan) {
             },
             modifier = Modifier.fillMaxSize()
         )
-        Text(
-            chan.name,
-            color = Color.White,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.SemiBold,
-            style = TextStyle(textDirection = TextDirection.Content),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(32.dp)
-                .background(Color(0x99000000), RoundedCornerShape(10.dp))
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        )
+        AnimatedVisibility(
+            visible = showTitle,
+            modifier = Modifier.align(Alignment.TopStart),
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Text(
+                chan.name,
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TextStyle(textDirection = TextDirection.Content),
+                modifier = Modifier
+                    .padding(32.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
         if (failed) {
             Text(
-                "This channel could not be played. Press Back.",
+                "This channel could not be played. Press Up or Down for another, or Back.",
                 color = Color(0xFFFF8A80),
                 fontSize = 24.sp,
                 modifier = Modifier.align(Alignment.Center)
