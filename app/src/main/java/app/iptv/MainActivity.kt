@@ -96,6 +96,24 @@ fun App() {
     var restoreId by remember { mutableStateOf<String?>(null) }
     val chanState = rememberLazyListState()
     val catState = rememberLazyListState()
+    var vodCats by remember { mutableStateOf<List<Cat>>(emptyList()) }
+    var vods by remember { mutableStateOf<List<Vod>>(emptyList()) }
+    var serCats by remember { mutableStateOf<List<Cat>>(emptyList()) }
+    var seriesList by remember { mutableStateOf<List<Series>>(emptyList()) }
+    var mediaLoading by remember { mutableStateOf(true) }
+    var mediaErr by remember { mutableStateOf<String?>(null) }
+    var movieOpen by remember { mutableStateOf<Vod?>(null) }
+    var showOpen by remember { mutableStateOf<Series?>(null) }
+    var showSeason by remember { mutableStateOf<Int?>(null) }
+    var epRestore by remember { mutableStateOf<String?>(null) }
+    var posterRestore by remember { mutableStateOf<String?>(null) }
+    var vodPlaying by remember { mutableStateOf<PlayItem?>(null) }
+    var vodList by remember { mutableStateOf<List<PlayItem>>(emptyList()) }
+    var vodStart by remember { mutableStateOf(0L) }
+    var progVer by remember { mutableStateOf(0) }
+    val homeState = rememberLazyListState()
+    val moviesState = rememberLazyListState()
+    val showsState = rememberLazyListState()
     val l = login
 
     LaunchedEffect(l, reload) {
@@ -111,22 +129,80 @@ fun App() {
                 err = e.message ?: "Could not load channels"
             }
             loading = false
+            mediaLoading = true
+            mediaErr = null
+            try {
+                val vc = withContext(Dispatchers.IO) { Xtream.vodCats(l) }
+                val vs = withContext(Dispatchers.IO) { Xtream.vods(l) }
+                val sc = withContext(Dispatchers.IO) { Xtream.seriesCats(l) }
+                val ss = withContext(Dispatchers.IO) { Xtream.series(l) }
+                vodCats = vc
+                vods = vs
+                serCats = sc
+                seriesList = ss
+            } catch (e: Exception) {
+                mediaErr = e.message ?: "Could not load movies and shows"
+            }
+            mediaLoading = false
         }
     }
 
-    BackHandler(enabled = playing != null) {
+    val p = profile
+    val pid = p?.id ?: "none"
+    val cont = remember(pid, progVer) { if (p == null) emptyList() else contList(ProgressStore.all(ctx, pid)) }
+
+    BackHandler(enabled = vodPlaying != null) {
+        val v = vodPlaying
+        if (v != null && v.kind == "episode") {
+            epRestore = v.id
+            showSeason = v.season
+        }
+        vodPlaying = null
+        progVer++
+    }
+    BackHandler(enabled = vodPlaying == null && playing != null) {
         restoreId = playing?.id
         playing = null
     }
-    BackHandler(enabled = playing == null && profile != null) { profile = null }
+    BackHandler(enabled = vodPlaying == null && playing == null && (movieOpen != null || showOpen != null)) {
+        posterRestore = movieOpen?.id ?: showOpen?.id
+        movieOpen = null
+        showOpen = null
+        showSeason = null
+        progVer++
+    }
+    BackHandler(enabled = vodPlaying == null && playing == null && movieOpen == null && showOpen == null && profile != null) {
+        profile = null
+    }
     BackHandler(enabled = playing == null && profile == null && mode != "pick") {
         mode = if (mode == "edit") "manage" else "pick"
     }
 
-    val p = profile
     val pl = playing
+    val vp = vodPlaying
+    val mo = movieOpen
+    val so = showOpen
     Box(Modifier.fillMaxSize().background(Ink)) {
-        if (l != null && pl != null) {
+        if (l != null && vp != null) {
+            VodPlayer(l, pid, vp, vodStart, { d ->
+                val i = vodList.indexOfFirst { it.id == vp.id }
+                val j = i + d
+                if (i >= 0 && j >= 0 && j < vodList.size) {
+                    val next = vodList[j]
+                    vodStart = ProgressStore.get(ctx, pid, next.kind, next.id)?.pos ?: 0L
+                    vodPlaying = next
+                }
+            }) {
+                val i = vodList.indexOfFirst { it.id == vp.id }
+                if (vp.kind == "episode" && i >= 0 && i + 1 < vodList.size) {
+                    vodStart = 0L
+                    vodPlaying = vodList[i + 1]
+                } else {
+                    vodPlaying = null
+                    progVer++
+                }
+            }
+        } else if (l != null && pl != null) {
             PlayerScreen(l, pl) { d ->
                 val i = playList.indexOfFirst { it.id == pl.id }
                 val j = i + d
@@ -136,21 +212,72 @@ fun App() {
             Box(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp)) {
                 when {
                     l == null -> LoginScreen { login = it }
+                    p != null && mo != null -> {
+                        val pr = remember(mo.id, progVer) { ProgressStore.get(ctx, pid, "movie", mo.id) }
+                        MovieDetails(mo, pr) { start ->
+                            vodList = listOf(PlayItem("movie", mo.id, mo.name, mo.icon, mo.ext))
+                            vodStart = start
+                            vodPlaying = vodList[0]
+                        }
+                    }
+                    l != null && p != null && so != null -> ShowDetails(l, so, pid, showSeason, epRestore, progVer, { epRestore = null }) { ep, all, start ->
+                        vodList = all.map { e ->
+                            PlayItem("episode", e.id, so.name + " · S" + e.season + " E" + e.num, so.cover, e.ext, so.id, e.season)
+                        }
+                        vodStart = start
+                        vodPlaying = vodList.firstOrNull { it.id == ep.id }
+                    }
                     p != null -> Home(
-                        p, cats, chans, loading, err, updated,
-                        tab, { tab = it }, liveSel, { liveSel = it }, chanState, catState,
-                        restoreId, { restoreId = null }, { reload++ },
-                        { c, list ->
+                        profile = p,
+                        cats = cats,
+                        chans = chans,
+                        loading = loading,
+                        err = err,
+                        updated = updated,
+                        tab = tab,
+                        onTab = { tab = it },
+                        sel = liveSel,
+                        onSel = { liveSel = it },
+                        chanState = chanState,
+                        catState = catState,
+                        restoreId = restoreId,
+                        onRestored = { restoreId = null },
+                        onRefresh = { reload++ },
+                        onPlay = { c, list ->
                             playList = list
                             playing = c
+                        },
+                        media = MediaState(vodCats, vods, serCats, seriesList, mediaLoading, mediaErr, cont),
+                        homeState = homeState,
+                        moviesState = moviesState,
+                        showsState = showsState,
+                        posterRestore = posterRestore,
+                        onPosterRestored = { posterRestore = null },
+                        onOpenMovie = { movieOpen = it },
+                        onOpenShow = {
+                            showSeason = null
+                            epRestore = null
+                            showOpen = it
+                        },
+                        onCont = { pr ->
+                            if (pr.item.kind == "movie") {
+                                movieOpen = vods.find { it.id == pr.item.id } ?: Vod(pr.item.id, pr.item.title, pr.item.image, "", pr.item.ext, 0L)
+                            } else {
+                                showSeason = pr.item.season
+                                epRestore = pr.item.id
+                                showOpen = seriesList.find { it.id == pr.item.seriesId } ?: Series(pr.item.seriesId, pr.item.title, pr.item.image, "", "", 0L)
+                            }
+                        },
+                        onSignOut = {
+                            Store.clear(ctx)
+                            login = null
+                            profile = null
+                            cats = emptyList()
+                            chans = emptyList()
+                            vods = emptyList()
+                            seriesList = emptyList()
                         }
-                    ) {
-                        Store.clear(ctx)
-                        login = null
-                        profile = null
-                        cats = emptyList()
-                        chans = emptyList()
-                    }
+                    )
                     mode == "edit" -> ProfileEditor(
                         target = editTarget,
                         canDelete = editTarget != null && profiles.size > 1,
@@ -268,10 +395,10 @@ fun Field(label: String, value: String, onChange: (String) -> Unit, secret: Bool
 }
 
 @Composable
-fun PrimaryButton(label: String, onClick: () -> Unit) {
+fun PrimaryButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Box(
-        Modifier
+        modifier
             .onFocusChanged { focused = it.isFocused }
             .clip(RoundedCornerShape(50))
             .background(if (focused) Blue else Raised)
@@ -388,23 +515,31 @@ fun Home(
     onRestored: () -> Unit,
     onRefresh: () -> Unit,
     onPlay: (Chan, List<Chan>) -> Unit,
+    media: MediaState,
+    homeState: LazyListState,
+    moviesState: LazyListState,
+    showsState: LazyListState,
+    posterRestore: String?,
+    onPosterRestored: () -> Unit,
+    onOpenMovie: (Vod) -> Unit,
+    onOpenShow: (Series) -> Unit,
+    onCont: (Progress) -> Unit,
     onSignOut: () -> Unit
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             listOf("Home", "Live TV", "Shows", "Movies").forEach { t -> TabPill(t, t == tab) { onTab(t) } }
             Spacer(Modifier.weight(1f))
-            Text(if (loading) "Updating…" else if (updated.isNotEmpty()) "Updated $updated" else "", color = Muted, fontSize = 16.sp)
+            Text(if (loading || media.loading) "Updating…" else if (updated.isNotEmpty()) "Updated $updated" else "", color = Muted, fontSize = 16.sp)
             TabPill("Refresh", false) { onRefresh() }
             TabPill("Sign out", false) { onSignOut() }
         }
-        Spacer(Modifier.height(24.dp))
-        if (tab == "Live TV") {
-            LiveScreen(cats, chans, loading, err, sel, onSel, chanState, catState, restoreId, onRestored, onPlay)
-        } else {
-            Text("Hi ${profile.name} — $tab comes in a later version.", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            Text(if (loading) "Loading your channels…" else "${chans.size} live channels loaded.", color = Muted, fontSize = 20.sp)
+        Spacer(Modifier.height(20.dp))
+        when (tab) {
+            "Live TV" -> LiveScreen(cats, chans, loading, err, sel, onSel, chanState, catState, restoreId, onRestored, onPlay)
+            "Movies" -> MoviesScreen(media, moviesState, posterRestore, onPosterRestored, onOpenMovie, onCont)
+            "Shows" -> ShowsScreen(media, showsState, posterRestore, onPosterRestored, onOpenShow, onCont)
+            else -> HomeFeed(profile.name, media, homeState, posterRestore, onPosterRestored, onOpenMovie, onOpenShow, onCont)
         }
     }
 }

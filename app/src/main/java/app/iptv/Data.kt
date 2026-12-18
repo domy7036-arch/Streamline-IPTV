@@ -10,6 +10,14 @@ import java.net.URLEncoder
 
 data class Login(val server: String, val user: String, val pass: String)
 data class Cat(val id: String, val name: String)
+data class Vod(val id: String, val name: String, val icon: String, val cat: String, val added: Long, val rating: String, val ext: String)
+data class Show(val id: String, val name: String, val cover: String, val cat: String, val plot: String, val added: Long)
+data class Episode(val id: String, val season: Int, val num: Int, val title: String, val ext: String, val img: String)
+data class Vod(val id: String, val name: String, val icon: String, val cat: String, val ext: String, val added: Long)
+data class Series(val id: String, val name: String, val cover: String, val cat: String, val plot: String, val modified: Long)
+data class Episode(val id: String, val num: Int, val title: String, val ext: String, val season: Int, val image: String)
+data class PlayItem(val kind: String, val id: String, val title: String, val image: String, val ext: String, val seriesId: String = "", val season: Int = 0)
+data class Progress(val item: PlayItem, val pos: Long, val dur: Long, val at: Long)
 data class Profile(val id: String, val name: String, val color: Int)
 data class Chan(val id: String, val num: Int, val name: String, val cat: String, val icon: String)
 
@@ -51,7 +59,110 @@ object ProfileStore {
     }
 }
 
+object ProgressStore {
+    private fun prefs(c: Context) = c.getSharedPreferences("progress", Context.MODE_PRIVATE)
+
+    fun all(c: Context, profileId: String): List<Progress> {
+        val s = prefs(c).getString("p_$profileId", null) ?: return emptyList()
+        return try {
+            val a = JSONArray(s)
+            (0 until a.length()).map {
+                val o = a.getJSONObject(it)
+                Progress(
+                    PlayItem(o.optString("kind"), o.optString("id"), o.optString("title"), o.optString("image"), o.optString("ext"), o.optString("seriesId"), o.optInt("season")),
+                    o.optLong("pos"), o.optLong("dur"), o.optLong("at")
+                )
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    fun get(c: Context, profileId: String, kind: String, id: String): Progress? =
+        all(c, profileId).firstOrNull { it.item.kind == kind && it.item.id == id }
+
+    fun save(c: Context, profileId: String, p: Progress) {
+        val done = p.dur > 0 && p.pos >= p.dur * 95 / 100
+        if (!done && p.pos < 20000) return
+        val rest = all(c, profileId).filter { !(it.item.kind == p.item.kind && it.item.id == p.item.id) }
+        val list = (if (done) rest else listOf(p) + rest).take(60)
+        val a = JSONArray()
+        list.forEach { x ->
+            a.put(
+                JSONObject().put("kind", x.item.kind).put("id", x.item.id).put("title", x.item.title)
+                    .put("image", x.item.image).put("ext", x.item.ext).put("seriesId", x.item.seriesId)
+                    .put("season", x.item.season).put("pos", x.pos).put("dur", x.dur).put("at", x.at)
+            )
+        }
+        prefs(c).edit().putString("p_$profileId", a.toString()).apply()
+    }
+}
+
 object Xtream {
+    fun vodUrl(l: Login, item: PlayItem): String =
+        base(l.server) + (if (item.kind == "movie") "/movie/" else "/series/") + Uri.encode(l.user) + "/" +
+            Uri.encode(l.pass) + "/" + item.id + "." + item.ext.ifBlank { "mp4" }
+
+    private fun catList(l: Login, action: String): List<Cat> {
+        val a = JSONArray(get(l, action))
+        return (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            Cat(o.optString("category_id"), o.optString("category_name"))
+        }
+    }
+
+    fun vodCats(l: Login) = catList(l, "get_vod_categories")
+    fun seriesCats(l: Login) = catList(l, "get_series_categories")
+
+    fun vods(l: Login): List<Vod> {
+        val a = JSONArray(get(l, "get_vod_streams"))
+        return (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            Vod(o.optString("stream_id"), o.optString("name"), o.optString("stream_icon"), o.optString("category_id"),
+                o.optString("container_extension").ifBlank { "mp4" }, o.optString("added").toLongOrNull() ?: 0L)
+        }
+    }
+
+    fun series(l: Login): List<Series> {
+        val a = JSONArray(get(l, "get_series"))
+        return (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            Series(o.optString("series_id"), o.optString("name"), o.optString("cover"), o.optString("category_id"),
+                o.optString("plot"), o.optString("last_modified").toLongOrNull() ?: 0L)
+        }
+    }
+
+    fun episodes(l: Login, seriesId: String): List<Episode> {
+        val j = JSONObject(get(l, "get_series_info&series_id=" + seriesId))
+        val out = mutableListOf<Episode>()
+        fun addArr(a: JSONArray, seasonKey: Int?) {
+            for (i in 0 until a.length()) {
+                val o = a.optJSONObject(i) ?: continue
+                val info = o.optJSONObject("info")
+                val season = if (o.has("season")) o.optInt("season") else (seasonKey ?: 1)
+                out.add(Episode(o.optString("id"), o.optInt("episode_num"), o.optString("title"),
+                    o.optString("container_extension").ifBlank { "mp4" }, season, info?.optString("movie_image") ?: ""))
+            }
+        }
+        val obj = j.optJSONObject("episodes")
+        if (obj != null) {
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val a = obj.optJSONArray(k) ?: continue
+                addArr(a, k.toIntOrNull())
+            }
+        } else {
+            val arr = j.optJSONArray("episodes")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val a = arr.optJSONArray(i) ?: continue
+                    addArr(a, i + 1)
+                }
+            }
+        }
+        return out.sortedWith(compareBy<Episode>({ it.season }, { it.num }))
+    }
     fun liveUrl(l: Login, id: String, ext: String): String =
         base(l.server) + "/live/" + Uri.encode(l.user) + "/" + Uri.encode(l.pass) + "/" + id + "." + ext
 

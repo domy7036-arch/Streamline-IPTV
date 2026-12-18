@@ -10,8 +10,8 @@ android {
         applicationId = "app.iptv.player"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.4.1"
+        versionCode = 6
+        versionName = "0.5"
     }
     signingConfigs {
         create("shared") {
@@ -40,4 +40,5 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
+    implementation("io.coil-kt:coil-compose:2.7.0")
 }
