@@ -10,9 +10,6 @@ import java.net.URLEncoder
 
 data class Login(val server: String, val user: String, val pass: String)
 data class Cat(val id: String, val name: String)
-data class Vod(val id: String, val name: String, val icon: String, val cat: String, val added: Long, val rating: String, val ext: String)
-data class Show(val id: String, val name: String, val cover: String, val cat: String, val plot: String, val added: Long)
-data class Episode(val id: String, val season: Int, val num: Int, val title: String, val ext: String, val img: String)
 data class Vod(val id: String, val name: String, val icon: String, val cat: String, val ext: String, val added: Long)
 data class Series(val id: String, val name: String, val cover: String, val cat: String, val plot: String, val modified: Long)
 data class Episode(val id: String, val num: Int, val title: String, val ext: String, val season: Int, val image: String)
