@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+
 package app.iptv
 
 import androidx.compose.animation.AnimatedVisibility
@@ -12,28 +14,43 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,7 +76,26 @@ class MediaState(
     val series: List<Series>,
     val loading: Boolean,
     val err: String?,
-    val cont: List<Progress>
+    val cont: List<Progress>,
+    val recentChans: List<Chan>
+)
+
+class RowStates {
+    private val map = HashMap<String, LazyListState>()
+    fun get(key: String): LazyListState = map.getOrPut(key) { LazyListState() }
+}
+
+class Nav(
+    val restoreKey: String?,
+    val onRestored: () -> Unit,
+    val openMovie: (Vod, String) -> Unit,
+    val openShow: (Series, String) -> Unit,
+    val openCont: (Progress, String) -> Unit,
+    val playChan: (Chan, List<Chan>, String) -> Unit,
+    val playMovie: (Vod) -> Unit,
+    val favs: Favs,
+    val toggleFav: (String, String) -> Unit,
+    val rows: RowStates
 )
 
 fun contList(all: List<Progress>): List<Progress> =
@@ -75,30 +111,87 @@ fun fmt(ms: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
 }
 
+fun applyLangs(exo: ExoPlayer, s: AppSettings) {
+    var b = exo.trackSelectionParameters.buildUpon()
+    if (s.audio.isNotBlank()) b = b.setPreferredAudioLanguage(s.audio)
+    if (s.subs == "off") {
+        b = b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+    } else if (s.subs.isNotBlank()) {
+        b = b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).setPreferredTextLanguage(s.subs)
+    }
+    exo.trackSelectionParameters = b.build()
+}
+
+fun Modifier.okClick(onLong: (() -> Unit)?, onClick: () -> Unit): Modifier = composed {
+    var longDone by remember { mutableStateOf(false) }
+    val longCb by rememberUpdatedState(onLong)
+    val clickCb by rememberUpdatedState(onClick)
+    Modifier
+        .onPreviewKeyEvent { e ->
+            val ok = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
+            val lc = longCb
+            if (!ok || lc == null || e.type != KeyEventType.KeyDown) {
+                false
+            } else if (e.nativeKeyEvent.repeatCount == 1) {
+                longDone = true
+                lc()
+                true
+            } else {
+                e.nativeKeyEvent.repeatCount > 1
+            }
+        }
+        .clickable {
+            if (longDone) {
+                longDone = false
+            } else {
+                clickCb()
+            }
+        }
+}
+
 @Composable
-fun <T> PosterRow(title: String, list: List<T>, card: @Composable (T) -> Unit) {
+fun RestoreFocus(active: Boolean, fr: FocusRequester, onDone: () -> Unit) {
+    LaunchedEffect(active) {
+        if (active) {
+            delay(80)
+            try {
+                fr.requestFocus()
+            } catch (e: Exception) {
+            }
+            onDone()
+        }
+    }
+}
+
+@Composable
+fun <T> PosterRow(title: String, key: String, list: List<T>, nav: Nav, card: @Composable (T) -> Unit) {
     Column(Modifier.padding(bottom = 18.dp)) {
         Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, style = TextStyle(textDirection = TextDirection.Content))
         Spacer(Modifier.height(6.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)) {
+        LazyRow(
+            state = nav.rows.get(key),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+        ) {
             items(list) { card(it) }
         }
     }
 }
 
 @Composable
-fun PosterCard(title: String, image: String, progress: Float?, restore: Boolean, onRestored: () -> Unit, onClick: () -> Unit) {
+fun PosterCard(
+    title: String,
+    image: String,
+    progress: Float?,
+    fav: Boolean,
+    restore: Boolean,
+    onRestored: () -> Unit,
+    onLong: (() -> Unit)?,
+    onClick: () -> Unit
+) {
     var focused by remember { mutableStateOf(false) }
     val fr = remember { FocusRequester() }
-    LaunchedEffect(restore) {
-        if (restore) {
-            try {
-                fr.requestFocus()
-            } catch (e: Exception) {
-            }
-            onRestored()
-        }
-    }
+    RestoreFocus(restore, fr, onRestored)
     Column(Modifier.width(150.dp)) {
         Box(
             Modifier
@@ -109,12 +202,24 @@ fun PosterCard(title: String, image: String, progress: Float?, restore: Boolean,
                 .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(14.dp))
                 .onFocusChanged { focused = it.isFocused }
                 .focusRequester(fr)
-                .clickable(onClick = onClick)
+                .okClick(onLong, onClick)
         ) {
             if (image.isNotBlank()) {
                 AsyncImage(model = image, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
                 Text(title.take(1), color = Muted, fontSize = 48.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Center))
+            }
+            if (fav) {
+                Text(
+                    "★",
+                    color = Blue,
+                    fontSize = 18.sp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .background(Color(0xCC000000), CircleShape)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                )
             }
             if (progress != null) {
                 Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(5.dp).background(Color(0x66FFFFFF))) {
@@ -135,31 +240,135 @@ fun PosterCard(title: String, image: String, progress: Float?, restore: Boolean,
 }
 
 @Composable
-fun HomeFeed(
-    name: String,
-    m: MediaState,
-    state: LazyListState,
-    restoreId: String?,
-    onRestored: () -> Unit,
-    onOpenMovie: (Vod) -> Unit,
-    onOpenShow: (Series) -> Unit,
-    onCont: (Progress) -> Unit
-) {
+fun MovieCard(v: Vod, row: String, nav: Nav) {
+    val key = row + "|" + v.id
+    PosterCard(v.name, v.icon, null, nav.favs.movie.contains(v.id), nav.restoreKey == key, nav.onRestored, { nav.toggleFav("movie", v.id) }) {
+        nav.openMovie(v, key)
+    }
+}
+
+@Composable
+fun ShowCard(s: Series, row: String, nav: Nav) {
+    val key = row + "|" + s.id
+    PosterCard(s.name, s.cover, null, nav.favs.show.contains(s.id), nav.restoreKey == key, nav.onRestored, { nav.toggleFav("show", s.id) }) {
+        nav.openShow(s, key)
+    }
+}
+
+@Composable
+fun ContCard(pr: Progress, row: String, nav: Nav) {
+    val key = row + "|" + pr.item.kind + pr.item.id
+    PosterCard(pr.item.title, pr.item.image, frac(pr), false, nav.restoreKey == key, nav.onRestored, null) {
+        nav.openCont(pr, key)
+    }
+}
+
+@Composable
+fun ChanCard(c: Chan, list: List<Chan>, row: String, nav: Nav) {
+    var focused by remember { mutableStateOf(false) }
+    val fr = remember { FocusRequester() }
+    val key = row + "|" + c.id
+    RestoreFocus(nav.restoreKey == key, fr, nav.onRestored)
+    Column(Modifier.width(200.dp)) {
+        Box(
+            Modifier
+                .size(200.dp, 112.dp)
+                .scale(if (focused) 1.06f else 1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Raised)
+                .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(14.dp))
+                .onFocusChanged { focused = it.isFocused }
+                .focusRequester(fr)
+                .okClick({ nav.toggleFav("live", c.id) }) { nav.playChan(c, list, key) },
+            contentAlignment = Alignment.Center
+        ) {
+            if (c.icon.isNotBlank()) {
+                AsyncImage(model = c.icon, contentDescription = c.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(18.dp))
+            } else {
+                Text(c.name.take(2), color = Muted, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            c.name,
+            color = if (focused) Color.White else Muted,
+            fontSize = 15.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(textDirection = TextDirection.Content)
+        )
+    }
+}
+
+@Composable
+fun Banner(featured: List<Vod>, nav: Nav) {
+    var idx by remember(featured) { mutableStateOf(0) }
+    LaunchedEffect(featured) {
+        while (featured.size > 1) {
+            delay(9000)
+            idx = (idx + 1) % featured.size
+        }
+    }
+    val v = featured[idx.coerceIn(0, featured.size - 1)]
+    val playFr = remember { FocusRequester() }
+    val infoFr = remember { FocusRequester() }
+    RestoreFocus(nav.restoreKey == "banner|play", playFr, nav.onRestored)
+    RestoreFocus(nav.restoreKey == "banner|info", infoFr, nav.onRestored)
+    Box(
+        Modifier
+            .padding(bottom = 22.dp)
+            .fillMaxWidth()
+            .height(270.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF1A2236), Ink)))
+    ) {
+        AsyncImage(model = v.icon, contentDescription = null, contentScale = ContentScale.Crop, alpha = 0.22f, modifier = Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Ink, Color(0xCC08090C), Color.Transparent))))
+        Row(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 22.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("New this week", color = Blue, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    v.name,
+                    color = Color.White,
+                    fontSize = 36.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(textDirection = TextDirection.Content)
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    PrimaryButton("Play", Modifier.focusRequester(playFr)) { nav.playMovie(v) }
+                    PrimaryButton("More info", Modifier.focusRequester(infoFr)) { nav.openMovie(v, "banner|info") }
+                }
+            }
+            Spacer(Modifier.width(24.dp))
+            Box(Modifier.size(150.dp, 225.dp).clip(RoundedCornerShape(16.dp)).background(Raised)) {
+                AsyncImage(model = v.icon, contentDescription = v.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+        }
+    }
+}
+
+@Composable
+fun HomeFeed(m: MediaState, state: LazyListState, nav: Nav) {
     val recentMovies = remember(m.vods) { m.vods.sortedByDescending { it.added }.take(20) }
     val recentShows = remember(m.series) { m.series.sortedByDescending { it.modified }.take(20) }
+    val featured = remember(recentMovies) { recentMovies.filter { it.icon.isNotBlank() }.take(5) }
     LazyColumn(Modifier.fillMaxSize(), state = state) {
-        item {
-            Text("Welcome back, $name", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(16.dp))
-        }
+        if (featured.isNotEmpty()) item { Banner(featured, nav) }
         if (m.cont.isNotEmpty()) item {
-            PosterRow("Continue watching", m.cont) { p -> PosterCard(p.item.title, p.item.image, frac(p), false, onRestored) { onCont(p) } }
+            PosterRow("Continue watching", "home:cont", m.cont, nav) { ContCard(it, "home:cont", nav) }
+        }
+        if (m.recentChans.isNotEmpty()) item {
+            PosterRow("Last watched channels", "home:ch", m.recentChans, nav) { ChanCard(it, m.recentChans, "home:ch", nav) }
         }
         if (recentMovies.isNotEmpty()) item {
-            PosterRow("Recently added movies", recentMovies) { v -> PosterCard(v.name, v.icon, null, v.id == restoreId, onRestored) { onOpenMovie(v) } }
+            PosterRow("Recently added movies", "home:movies", recentMovies, nav) { MovieCard(it, "home:movies", nav) }
         }
         if (recentShows.isNotEmpty()) item {
-            PosterRow("Recently added shows", recentShows) { s -> PosterCard(s.name, s.cover, null, s.id == restoreId, onRestored) { onOpenShow(s) } }
+            PosterRow("Recently added shows", "home:shows", recentShows, nav) { ShowCard(it, "home:shows", nav) }
         }
         if (m.loading && m.vods.isEmpty()) item { Text("Loading movies and shows…", color = Muted, fontSize = 20.sp) }
         val e = m.err
@@ -168,49 +377,186 @@ fun HomeFeed(
 }
 
 @Composable
-fun MoviesScreen(m: MediaState, state: LazyListState, restoreId: String?, onRestored: () -> Unit, onOpen: (Vod) -> Unit, onCont: (Progress) -> Unit) {
+fun MoviesScreen(m: MediaState, state: LazyListState, nav: Nav) {
     if (m.loading && m.vods.isEmpty()) {
         Text("Loading movies…", color = Muted, fontSize = 24.sp)
     } else if (m.err != null && m.vods.isEmpty()) {
         Text("Could not load movies: ${m.err}", color = Color(0xFFFF8A80), fontSize = 20.sp)
     } else {
         val byCat = remember(m.vods) { m.vods.groupBy { it.cat } }
-        val rows = remember(m.vodCats, byCat) { m.vodCats.mapNotNull { c -> byCat[c.id]?.let { Pair(c.name, it) } } }
+        val rows = remember(m.vodCats, byCat) { m.vodCats.mapNotNull { c -> byCat[c.id]?.let { Pair(c, it) } } }
         val recent = remember(m.vods) { m.vods.sortedByDescending { it.added }.take(30) }
+        val favSet = nav.favs.movie
+        val favList = remember(m.vods, favSet) { m.vods.filter { favSet.contains(it.id) } }
         val cont = m.cont.filter { it.item.kind == "movie" }
         LazyColumn(Modifier.fillMaxSize(), state = state) {
-            if (cont.isNotEmpty()) item {
-                PosterRow("Continue watching", cont) { p -> PosterCard(p.item.title, p.item.image, frac(p), false, onRestored) { onCont(p) } }
+            if (favList.isNotEmpty()) {
+                item { PosterRow("My favorites", "movies:fav", favList, nav) { MovieCard(it, "movies:fav", nav) } }
+            } else {
+                item { Hint("Tip: hold OK on any movie to add it to My favorites.") }
             }
-            item { PosterRow("Recently added", recent) { v -> PosterCard(v.name, v.icon, null, v.id == restoreId, onRestored) { onOpen(v) } } }
-            items(rows) { r -> PosterRow(r.first, r.second) { v -> PosterCard(v.name, v.icon, null, v.id == restoreId, onRestored) { onOpen(v) } } }
+            if (cont.isNotEmpty()) item {
+                PosterRow("Continue watching", "movies:cont", cont, nav) { ContCard(it, "movies:cont", nav) }
+            }
+            item { PosterRow("Recently added", "movies:recent", recent, nav) { MovieCard(it, "movies:recent", nav) } }
+            items(rows) { r ->
+                val key = "movies:" + r.first.id
+                PosterRow(r.first.name, key, r.second, nav) { MovieCard(it, key, nav) }
+            }
         }
     }
 }
 
 @Composable
-fun ShowsScreen(m: MediaState, state: LazyListState, restoreId: String?, onRestored: () -> Unit, onOpen: (Series) -> Unit, onCont: (Progress) -> Unit) {
+fun ShowsScreen(m: MediaState, state: LazyListState, nav: Nav) {
     if (m.loading && m.series.isEmpty()) {
         Text("Loading shows…", color = Muted, fontSize = 24.sp)
     } else if (m.err != null && m.series.isEmpty()) {
         Text("Could not load shows: ${m.err}", color = Color(0xFFFF8A80), fontSize = 20.sp)
     } else {
         val byCat = remember(m.series) { m.series.groupBy { it.cat } }
-        val rows = remember(m.serCats, byCat) { m.serCats.mapNotNull { c -> byCat[c.id]?.let { Pair(c.name, it) } } }
+        val rows = remember(m.serCats, byCat) { m.serCats.mapNotNull { c -> byCat[c.id]?.let { Pair(c, it) } } }
         val recent = remember(m.series) { m.series.sortedByDescending { it.modified }.take(30) }
+        val favSet = nav.favs.show
+        val favList = remember(m.series, favSet) { m.series.filter { favSet.contains(it.id) } }
         val cont = m.cont.filter { it.item.kind == "episode" }
         LazyColumn(Modifier.fillMaxSize(), state = state) {
-            if (cont.isNotEmpty()) item {
-                PosterRow("Continue watching", cont) { p -> PosterCard(p.item.title, p.item.image, frac(p), false, onRestored) { onCont(p) } }
+            if (favList.isNotEmpty()) {
+                item { PosterRow("My favorites", "shows:fav", favList, nav) { ShowCard(it, "shows:fav", nav) } }
+            } else {
+                item { Hint("Tip: hold OK on any show to add it to My favorites.") }
             }
-            item { PosterRow("Recently added", recent) { s -> PosterCard(s.name, s.cover, null, s.id == restoreId, onRestored) { onOpen(s) } } }
-            items(rows) { r -> PosterRow(r.first, r.second) { s -> PosterCard(s.name, s.cover, null, s.id == restoreId, onRestored) { onOpen(s) } } }
+            if (cont.isNotEmpty()) item {
+                PosterRow("Continue watching", "shows:cont", cont, nav) { ContCard(it, "shows:cont", nav) }
+            }
+            item { PosterRow("Recently added", "shows:recent", recent, nav) { ShowCard(it, "shows:recent", nav) } }
+            items(rows) { r ->
+                val key = "shows:" + r.first.id
+                PosterRow(r.first.name, key, r.second, nav) { ShowCard(it, key, nav) }
+            }
         }
     }
 }
 
 @Composable
-fun MovieDetails(v: Vod, progress: Progress?, onPlay: (Long) -> Unit) {
+fun Hint(text: String) {
+    Text(text, color = Muted, fontSize = 16.sp, modifier = Modifier.padding(bottom = 14.dp))
+}
+
+@Composable
+fun SearchScreen(
+    kind: String,
+    query: String,
+    onQuery: (String) -> Unit,
+    chans: List<Chan>,
+    vods: List<Vod>,
+    series: List<Series>,
+    nav: Nav,
+    listState: LazyListState,
+    gridState: LazyGridState
+) {
+    val fr = remember { FocusRequester() }
+    val kb = LocalSoftwareKeyboardController.current
+    val fm = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (query.isEmpty()) {
+            delay(150)
+            try {
+                fr.requestFocus()
+            } catch (e: Exception) {
+            }
+        }
+    }
+    val q = query.trim().lowercase()
+    val title = when (kind) {
+        "live" -> "Search channels"
+        "show" -> "Search shows"
+        else -> "Search movies"
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Text(title, color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(12.dp))
+        BasicTextField(
+            value = query,
+            onValueChange = onQuery,
+            singleLine = true,
+            textStyle = TextStyle(color = Color.White, fontSize = 24.sp, textDirection = TextDirection.Content),
+            cursorBrush = SolidColor(Blue),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = {
+                kb?.hide()
+                fm.moveFocus(FocusDirection.Down)
+            }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(fr)
+                .onFocusChanged { focused = it.isFocused }
+                .border(if (focused) 3.dp else 1.dp, if (focused) Blue else Muted, RoundedCornerShape(14.dp))
+                .background(Panel, RoundedCornerShape(14.dp))
+                .padding(16.dp),
+            decorationBox = { inner ->
+                Box {
+                    if (query.isEmpty()) Text("Type a name…", color = Muted, fontSize = 24.sp)
+                    inner()
+                }
+            }
+        )
+        Spacer(Modifier.height(16.dp))
+        if (q.isEmpty()) {
+            Text("Results show up as you type. Press Back to leave search.", color = Muted, fontSize = 18.sp)
+        } else if (kind == "live") {
+            val res = remember(q, chans) { chans.filter { it.name.lowercase().contains(q) }.take(200) }
+            if (res.isEmpty()) {
+                Text("No channels match “$query”.", color = Muted, fontSize = 20.sp)
+            } else {
+                LazyColumn(Modifier.fillMaxSize(), state = listState) {
+                    items(res) { c ->
+                        val key = "slive|" + c.id
+                        ChanRow(c, nav.favs.live.contains(c.id), nav.restoreKey == key, nav.onRestored, { nav.toggleFav("live", c.id) }) {
+                            nav.playChan(c, res, key)
+                        }
+                    }
+                }
+            }
+        } else if (kind == "show") {
+            val res = remember(q, series) { series.filter { it.name.lowercase().contains(q) }.take(200) }
+            if (res.isEmpty()) {
+                Text("No shows match “$query”.", color = Muted, fontSize = 20.sp)
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(160.dp),
+                    state = gridState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    items(res) { s -> ShowCard(s, "search", nav) }
+                }
+            }
+        } else {
+            val res = remember(q, vods) { vods.filter { it.name.lowercase().contains(q) }.take(200) }
+            if (res.isEmpty()) {
+                Text("No movies match “$query”.", color = Muted, fontSize = 20.sp)
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(160.dp),
+                    state = gridState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    items(res) { v -> MovieCard(v, "search", nav) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MovieDetails(v: Vod, progress: Progress?, fav: Boolean, onFav: () -> Unit, onPlay: (Long) -> Unit) {
     val fr = remember { FocusRequester() }
     LaunchedEffect(v.id, progress?.pos) {
         delay(150)
@@ -227,7 +573,15 @@ fun MovieDetails(v: Vod, progress: Progress?, onPlay: (Long) -> Unit) {
         }
         Spacer(Modifier.width(48.dp))
         Column {
-            Text(v.name, color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis, style = TextStyle(textDirection = TextDirection.Content))
+            Text(
+                v.name,
+                color = Color.White,
+                fontSize = 40.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(textDirection = TextDirection.Content)
+            )
             Spacer(Modifier.height(8.dp))
             Text("Movie", color = Muted, fontSize = 18.sp)
             Spacer(Modifier.height(28.dp))
@@ -238,6 +592,7 @@ fun MovieDetails(v: Vod, progress: Progress?, onPlay: (Long) -> Unit) {
                 } else {
                     PrimaryButton("Play", Modifier.focusRequester(fr)) { onPlay(0L) }
                 }
+                PrimaryButton(if (fav) "★ In favorites" else "Add to favorites") { onFav() }
             }
         }
     }
@@ -251,6 +606,8 @@ fun ShowDetails(
     startSeason: Int?,
     restoreEp: String?,
     progressVersion: Int,
+    fav: Boolean,
+    onFav: () -> Unit,
     onRestored: () -> Unit,
     onPlay: (Episode, List<Episode>, Long) -> Unit
 ) {
@@ -282,7 +639,15 @@ fun ShowDetails(
                 }
             }
             Spacer(Modifier.height(14.dp))
-            Text(s.name, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, style = TextStyle(textDirection = TextDirection.Content))
+            Text(
+                s.name,
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(textDirection = TextDirection.Content)
+            )
             Spacer(Modifier.height(8.dp))
             Text(s.plot, color = Muted, fontSize = 15.sp, maxLines = 6, overflow = TextOverflow.Ellipsis, style = TextStyle(textDirection = TextDirection.Content))
         }
@@ -294,8 +659,11 @@ fun ShowDetails(
             } else if (e != null) {
                 Text("Could not load episodes: $e", color = Color(0xFFFF8A80), fontSize = 20.sp)
             } else {
-                PrimaryButton(if (seasons.size > 1) "Season $cur  ▾" else "Season $cur") {
-                    if (seasons.size > 1) picking = !picking
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    PrimaryButton(if (seasons.size > 1) "Season $cur  ▾" else "Season $cur") {
+                        if (seasons.size > 1) picking = !picking
+                    }
+                    PrimaryButton(if (fav) "★ In favorites" else "Add to favorites") { onFav() }
                 }
                 if (picking) {
                     Spacer(Modifier.height(12.dp))
@@ -324,15 +692,7 @@ fun ShowDetails(
 fun EpisodeRow(ep: Episode, p: Progress?, restore: Boolean, onRestored: () -> Unit, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val fr = remember { FocusRequester() }
-    LaunchedEffect(restore) {
-        if (restore) {
-            try {
-                fr.requestFocus()
-            } catch (e: Exception) {
-            }
-            onRestored()
-        }
-    }
+    RestoreFocus(restore, fr, onRestored)
     Column(
         Modifier
             .fillMaxWidth()
@@ -347,7 +707,15 @@ fun EpisodeRow(ep: Episode, p: Progress?, restore: Boolean, onRestored: () -> Un
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("E${ep.num}", color = Muted, fontSize = 18.sp, modifier = Modifier.width(64.dp))
-            Text(ep.title, color = Color.White, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(textDirection = TextDirection.Content), modifier = Modifier.weight(1f))
+            Text(
+                ep.title,
+                color = Color.White,
+                fontSize = 20.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(textDirection = TextDirection.Content),
+                modifier = Modifier.weight(1f)
+            )
             if (p != null) Text(fmt(p.pos), color = Muted, fontSize = 15.sp)
         }
         if (p != null && p.dur > 0) {
@@ -360,7 +728,15 @@ fun EpisodeRow(ep: Episode, p: Progress?, restore: Boolean, onRestored: () -> Un
 }
 
 @Composable
-fun VodPlayer(login: Login, profileId: String, item: PlayItem, startPos: Long, onStep: (Int) -> Unit, onEnded: () -> Unit) {
+fun VodPlayer(
+    login: Login,
+    profileId: String,
+    item: PlayItem,
+    startPos: Long,
+    settings: AppSettings,
+    onStep: (Int) -> Unit,
+    onEnded: () -> Unit
+) {
     val ctx = LocalContext.current
     val view = LocalView.current
     val fr = remember { FocusRequester() }
@@ -375,7 +751,9 @@ fun VodPlayer(login: Login, profileId: String, item: PlayItem, startPos: Long, o
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent("Mozilla/5.0")
             .setAllowCrossProtocolRedirects(true)
-        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+        val player = ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+        applyLangs(player, settings)
+        player
     }
     fun save() {
         val d = exo.duration
@@ -510,7 +888,15 @@ fun VodPlayer(login: Login, profileId: String, item: PlayItem, startPos: Long, o
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xDD000000))))
                     .padding(horizontal = 48.dp, vertical = 32.dp)
             ) {
-                Text(item.title, color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(textDirection = TextDirection.Content))
+                Text(
+                    item.title,
+                    color = Color.White,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(textDirection = TextDirection.Content)
+                )
                 Spacer(Modifier.height(12.dp))
                 Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x44FFFFFF))) {
                     Box(Modifier.fillMaxWidth(if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f).height(6.dp).background(Blue))

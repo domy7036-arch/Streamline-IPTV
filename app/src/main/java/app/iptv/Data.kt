@@ -15,7 +15,20 @@ data class Series(val id: String, val name: String, val cover: String, val cat: 
 data class Episode(val id: String, val num: Int, val title: String, val ext: String, val season: Int, val image: String)
 data class PlayItem(val kind: String, val id: String, val title: String, val image: String, val ext: String, val seriesId: String = "", val season: Int = 0)
 data class Progress(val item: PlayItem, val pos: Long, val dur: Long, val at: Long)
-data class Profile(val id: String, val name: String, val color: Int)
+data class Profile(val id: String, val name: String, val color: Int, val kids: Boolean = false, val locked: Boolean = false)
+data class Favs(val live: Set<String>, val movie: Set<String>, val show: Set<String>)
+data class AppSettings(
+    val autoplay: Boolean = true,
+    val pin: String = "",
+    val audio: String = "",
+    val subs: String = "",
+    val hidden: Map<String, Int> = emptyMap()
+)
+
+fun AppSettings.hides(kind: String, catId: String, kids: Boolean): Boolean {
+    val v = hidden[kind + ":" + catId] ?: 0
+    return v == 2 || (kids && v == 1)
+}
 data class Chan(val id: String, val num: Int, val name: String, val cat: String, val icon: String)
 
 object Store {
@@ -44,15 +57,79 @@ object ProfileStore {
         val a = JSONArray(s)
         val list = (0 until a.length()).map {
             val o = a.getJSONObject(it)
-            Profile(o.getString("id"), o.getString("name"), o.optInt("color"))
+            Profile(o.getString("id"), o.getString("name"), o.optInt("color"), o.optBoolean("kids"), o.optBoolean("locked"))
         }
         return if (list.isEmpty()) listOf(Profile("p1", "You", 0)) else list
     }
 
     fun save(c: Context, list: List<Profile>) {
         val a = JSONArray()
-        list.forEach { a.put(JSONObject().put("id", it.id).put("name", it.name).put("color", it.color)) }
+        list.forEach {
+            a.put(JSONObject().put("id", it.id).put("name", it.name).put("color", it.color).put("kids", it.kids).put("locked", it.locked))
+        }
         prefs(c).edit().putString("profiles", a.toString()).apply()
+    }
+}
+
+object SettingsStore {
+    private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    fun load(c: Context): AppSettings {
+        val p = prefs(c)
+        val h = mutableMapOf<String, Int>()
+        try {
+            val o = JSONObject(p.getString("hidden", "{}") ?: "{}")
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                h[k] = o.optInt(k)
+            }
+        } catch (e: Exception) {
+        }
+        return AppSettings(
+            p.getBoolean("autoplay", true),
+            p.getString("pin", "") ?: "",
+            p.getString("audio", "") ?: "",
+            p.getString("subs", "") ?: "",
+            h
+        )
+    }
+
+    fun save(c: Context, s: AppSettings) {
+        val o = JSONObject()
+        s.hidden.forEach { (k, v) -> if (v > 0) o.put(k, v) }
+        prefs(c).edit()
+            .putBoolean("autoplay", s.autoplay)
+            .putString("pin", s.pin)
+            .putString("audio", s.audio)
+            .putString("subs", s.subs)
+            .putString("hidden", o.toString())
+            .apply()
+    }
+}
+
+object FavStore {
+    private fun prefs(c: Context) = c.getSharedPreferences("favorites", Context.MODE_PRIVATE)
+
+    fun get(c: Context, profileId: String, kind: String): Set<String> =
+        prefs(c).getStringSet(profileId + "_" + kind, null)?.toSet() ?: emptySet()
+
+    fun toggle(c: Context, profileId: String, kind: String, id: String) {
+        val cur = get(c, profileId, kind).toMutableSet()
+        if (!cur.add(id)) cur.remove(id)
+        prefs(c).edit().putStringSet(profileId + "_" + kind, cur).apply()
+    }
+}
+
+object RecentStore {
+    private fun prefs(c: Context) = c.getSharedPreferences("recent", Context.MODE_PRIVATE)
+
+    fun get(c: Context, profileId: String): List<String> =
+        (prefs(c).getString("r_" + profileId, "") ?: "").split(",").filter { it.isNotBlank() }
+
+    fun add(c: Context, profileId: String, id: String) {
+        val list = (listOf(id) + get(c, profileId).filter { it != id }).take(15)
+        prefs(c).edit().putString("r_" + profileId, list.joinToString(",")).apply()
     }
 }
 

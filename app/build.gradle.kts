@@ -10,8 +10,8 @@ android {
         applicationId = "app.iptv.player"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.5"
+        versionCode = 7
+        versionName = "1.0"
     }
     signingConfigs {
         create("shared") {

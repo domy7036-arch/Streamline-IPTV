@@ -4,26 +4,19 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
-import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -33,9 +26,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -54,7 +55,9 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -67,6 +70,7 @@ val Muted = Color(0xFFA9B0BF)
 val Panel = Color(0xFF12151C)
 val Raised = Color(0xFF1C202A)
 val Palette = listOf(Blue, Color(0xFF8CB8FF), Color(0xFF2A6FE0), Color(0xFFC5CCDC), Color(0xFF9AA3B8))
+const val FAV = "__fav"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,37 +87,52 @@ fun App() {
     var profile by remember { mutableStateOf<Profile?>(null) }
     var mode by remember { mutableStateOf("pick") }
     var editTarget by remember { mutableStateOf<Profile?>(null) }
-    var playing by remember { mutableStateOf<Chan?>(null) }
+    var settings by remember { mutableStateOf(SettingsStore.load(ctx)) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var pinFor by remember { mutableStateOf<String?>(null) }
+    var pinErr by remember { mutableStateOf(false) }
+
     var cats by remember { mutableStateOf<List<Cat>>(emptyList()) }
     var chans by remember { mutableStateOf<List<Chan>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var err by remember { mutableStateOf<String?>(null) }
     var updated by remember { mutableStateOf("") }
     var reload by remember { mutableStateOf(0) }
-    var tab by remember { mutableStateOf("Home") }
-    var liveSel by remember { mutableStateOf<String?>(null) }
-    var playList by remember { mutableStateOf<List<Chan>>(emptyList()) }
-    var restoreId by remember { mutableStateOf<String?>(null) }
-    val chanState = rememberLazyListState()
-    val catState = rememberLazyListState()
     var vodCats by remember { mutableStateOf<List<Cat>>(emptyList()) }
     var vods by remember { mutableStateOf<List<Vod>>(emptyList()) }
     var serCats by remember { mutableStateOf<List<Cat>>(emptyList()) }
     var seriesList by remember { mutableStateOf<List<Series>>(emptyList()) }
     var mediaLoading by remember { mutableStateOf(true) }
     var mediaErr by remember { mutableStateOf<String?>(null) }
+
+    var tab by remember { mutableStateOf("Home") }
+    var liveSel by remember { mutableStateOf<String?>(null) }
+    var playing by remember { mutableStateOf<Chan?>(null) }
+    var playList by remember { mutableStateOf<List<Chan>>(emptyList()) }
+    var chanFrom by remember { mutableStateOf<String?>(null) }
     var movieOpen by remember { mutableStateOf<Vod?>(null) }
     var showOpen by remember { mutableStateOf<Series?>(null) }
     var showSeason by remember { mutableStateOf<Int?>(null) }
     var epRestore by remember { mutableStateOf<String?>(null) }
-    var posterRestore by remember { mutableStateOf<String?>(null) }
+    var detailFrom by remember { mutableStateOf<String?>(null) }
+    var restoreKey by remember { mutableStateOf<String?>(null) }
     var vodPlaying by remember { mutableStateOf<PlayItem?>(null) }
     var vodList by remember { mutableStateOf<List<PlayItem>>(emptyList()) }
     var vodStart by remember { mutableStateOf(0L) }
     var progVer by remember { mutableStateOf(0) }
+    var favVer by remember { mutableStateOf(0) }
+    var recentVer by remember { mutableStateOf(0) }
+    var searchKind by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+
+    val chanState = rememberLazyListState()
+    val catState = rememberLazyListState()
     val homeState = rememberLazyListState()
     val moviesState = rememberLazyListState()
     val showsState = rememberLazyListState()
+    val searchList = rememberLazyListState()
+    val searchGrid = rememberLazyGridState()
+    val rows = remember { RowStates() }
     val l = login
 
     LaunchedEffect(l, reload) {
@@ -147,44 +166,147 @@ fun App() {
         }
     }
 
+    LaunchedEffect(restoreKey) {
+        if (restoreKey != null) {
+            delay(1500)
+            restoreKey = null
+        }
+    }
+
     val p = profile
     val pid = p?.id ?: "none"
-    val cont = remember(pid, progVer) { if (p == null) emptyList() else contList(ProgressStore.all(ctx, pid)) }
+    val kids = p?.kids == true
 
-    BackHandler(enabled = vodPlaying != null) {
-        val v = vodPlaying
-        if (v != null && v.kind == "episode") {
-            epRestore = v.id
-            showSeason = v.season
-        }
-        vodPlaying = null
-        progVer++
+    val vCats = remember(cats, settings, kids) { cats.filter { !settings.hides("live", it.id, kids) } }
+    val vChans = remember(chans, settings, kids) { chans.filter { !settings.hides("live", it.cat, kids) } }
+    val vVodCats = remember(vodCats, settings, kids) { vodCats.filter { !settings.hides("movie", it.id, kids) } }
+    val vVods = remember(vods, settings, kids) { vods.filter { !settings.hides("movie", it.cat, kids) } }
+    val vSerCats = remember(serCats, settings, kids) { serCats.filter { !settings.hides("show", it.id, kids) } }
+    val vSeries = remember(seriesList, settings, kids) { seriesList.filter { !settings.hides("show", it.cat, kids) } }
+
+    val cont = remember(pid, progVer) { if (p == null) emptyList() else contList(ProgressStore.all(ctx, pid)) }
+    val favs = remember(pid, favVer) {
+        Favs(FavStore.get(ctx, pid, "live"), FavStore.get(ctx, pid, "movie"), FavStore.get(ctx, pid, "show"))
     }
-    BackHandler(enabled = vodPlaying == null && playing != null) {
-        restoreId = playing?.id
-        playing = null
-    }
-    BackHandler(enabled = vodPlaying == null && playing == null && (movieOpen != null || showOpen != null)) {
-        posterRestore = movieOpen?.id ?: showOpen?.id
-        movieOpen = null
-        showOpen = null
-        showSeason = null
-        progVer++
-    }
-    BackHandler(enabled = vodPlaying == null && playing == null && movieOpen == null && showOpen == null && profile != null) {
-        profile = null
-    }
-    BackHandler(enabled = playing == null && profile == null && mode != "pick") {
-        mode = if (mode == "edit") "manage" else "pick"
+    val recentChans = remember(pid, recentVer, vChans) {
+        val byId = vChans.associateBy { it.id }
+        RecentStore.get(ctx, pid).mapNotNull { byId[it] }
     }
 
     val pl = playing
+    LaunchedEffect(pl?.id) {
+        if (pl != null && p != null) {
+            RecentStore.add(ctx, pid, pl.id)
+            recentVer++
+        }
+    }
+
+    fun doAction(a: String) {
+        if (a == "settings") {
+            settingsOpen = true
+        } else if (a == "manage") {
+            mode = "manage"
+        } else if (a.startsWith("profile:")) {
+            val id = a.removePrefix("profile:")
+            profile = profiles.firstOrNull { it.id == id }
+        }
+    }
+
+    fun needPin(a: String) {
+        if (settings.pin.isBlank()) {
+            doAction(a)
+        } else {
+            pinErr = false
+            pinFor = a
+        }
+    }
+
+    val backOn = pinFor != null || vodPlaying != null || playing != null || movieOpen != null || showOpen != null ||
+        settingsOpen || searchKind != null || profile != null || mode != "pick"
+    BackHandler(enabled = backOn) {
+        if (pinFor != null) {
+            pinFor = null
+        } else if (vodPlaying != null) {
+            val v = vodPlaying
+            if (v != null && v.kind == "episode") {
+                epRestore = v.id
+                showSeason = v.season
+            } else if (movieOpen == null) {
+                restoreKey = "banner|play"
+            }
+            vodPlaying = null
+            progVer++
+        } else if (playing != null) {
+            restoreKey = chanFrom
+            playing = null
+        } else if (movieOpen != null || showOpen != null) {
+            restoreKey = detailFrom
+            movieOpen = null
+            showOpen = null
+            showSeason = null
+            progVer++
+        } else if (settingsOpen) {
+            settingsOpen = false
+        } else if (searchKind != null) {
+            searchKind = null
+            query = ""
+        } else if (profile != null) {
+            profile = null
+        } else if (mode != "pick") {
+            mode = if (mode == "edit") "manage" else "pick"
+        }
+    }
+
+    val nav = Nav(
+        restoreKey = restoreKey,
+        onRestored = { restoreKey = null },
+        openMovie = { v, from ->
+            detailFrom = from
+            movieOpen = v
+        },
+        openShow = { s, from ->
+            detailFrom = from
+            showSeason = null
+            epRestore = null
+            showOpen = s
+        },
+        openCont = { pr, from ->
+            detailFrom = from
+            if (pr.item.kind == "movie") {
+                movieOpen = vods.find { it.id == pr.item.id } ?: Vod(pr.item.id, pr.item.title, pr.item.image, "", pr.item.ext, 0L)
+            } else {
+                showSeason = pr.item.season
+                epRestore = pr.item.id
+                showOpen = seriesList.find { it.id == pr.item.seriesId } ?: Series(pr.item.seriesId, pr.item.title, pr.item.image, "", "", 0L)
+            }
+        },
+        playChan = { c, list, from ->
+            chanFrom = from
+            playList = list
+            playing = c
+        },
+        playMovie = { v ->
+            val pr = ProgressStore.get(ctx, pid, "movie", v.id)
+            vodList = listOf(PlayItem("movie", v.id, v.name, v.icon, v.ext))
+            vodStart = pr?.pos ?: 0L
+            vodPlaying = vodList[0]
+        },
+        favs = favs,
+        toggleFav = { kind, id ->
+            FavStore.toggle(ctx, pid, kind, id)
+            favVer++
+        },
+        rows = rows
+    )
+
     val vp = vodPlaying
     val mo = movieOpen
     val so = showOpen
+    val sk = searchKind
+    val pf = pinFor
     Box(Modifier.fillMaxSize().background(Ink)) {
         if (l != null && vp != null) {
-            VodPlayer(l, pid, vp, vodStart, { d ->
+            VodPlayer(l, pid, vp, vodStart, settings, { d ->
                 val i = vodList.indexOfFirst { it.id == vp.id }
                 val j = i + d
                 if (i >= 0 && j >= 0 && j < vodList.size) {
@@ -194,16 +316,22 @@ fun App() {
                 }
             }) {
                 val i = vodList.indexOfFirst { it.id == vp.id }
-                if (vp.kind == "episode" && i >= 0 && i + 1 < vodList.size) {
+                if (vp.kind == "episode" && settings.autoplay && i >= 0 && i + 1 < vodList.size) {
                     vodStart = 0L
                     vodPlaying = vodList[i + 1]
                 } else {
+                    if (vp.kind == "episode") {
+                        epRestore = vp.id
+                        showSeason = vp.season
+                    } else if (movieOpen == null) {
+                        restoreKey = "banner|play"
+                    }
                     vodPlaying = null
                     progVer++
                 }
             }
         } else if (l != null && pl != null) {
-            PlayerScreen(l, pl) { d ->
+            PlayerScreen(l, pl, settings) { d ->
                 val i = playList.indexOfFirst { it.id == pl.id }
                 val j = i + d
                 if (i >= 0 && j >= 0 && j < playList.size) playing = playList[j]
@@ -212,64 +340,49 @@ fun App() {
             Box(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp)) {
                 when {
                     l == null -> LoginScreen { login = it }
+                    pf != null -> PinPad(
+                        title = "Enter your PIN",
+                        note = if (pinErr) "Wrong PIN. Try again." else "Press Back to cancel."
+                    ) { entered ->
+                        if (entered == settings.pin) {
+                            pinFor = null
+                            doAction(pf)
+                        } else {
+                            pinErr = true
+                        }
+                    }
                     p != null && mo != null -> {
                         val pr = remember(mo.id, progVer) { ProgressStore.get(ctx, pid, "movie", mo.id) }
-                        MovieDetails(mo, pr) { start ->
+                        MovieDetails(mo, pr, favs.movie.contains(mo.id), { nav.toggleFav("movie", mo.id) }) { start ->
                             vodList = listOf(PlayItem("movie", mo.id, mo.name, mo.icon, mo.ext))
                             vodStart = start
                             vodPlaying = vodList[0]
                         }
                     }
-                    l != null && p != null && so != null -> ShowDetails(l, so, pid, showSeason, epRestore, progVer, { epRestore = null }) { ep, all, start ->
+                    l != null && p != null && so != null -> ShowDetails(
+                        l, so, pid, showSeason, epRestore, progVer,
+                        favs.show.contains(so.id), { nav.toggleFav("show", so.id) }, { epRestore = null }
+                    ) { ep, all, start ->
                         vodList = all.map { e ->
                             PlayItem("episode", e.id, so.name + " · S" + e.season + " E" + e.num, so.cover, e.ext, so.id, e.season)
                         }
                         vodStart = start
                         vodPlaying = vodList.firstOrNull { it.id == ep.id }
                     }
-                    p != null -> Home(
-                        profile = p,
-                        cats = cats,
-                        chans = chans,
-                        loading = loading,
-                        err = err,
+                    l != null && p != null && settingsOpen -> SettingsScreen(
+                        s = settings,
+                        liveCats = cats,
+                        movieCats = vodCats,
+                        showCats = serCats,
+                        server = l.server,
                         updated = updated,
-                        tab = tab,
-                        onTab = { tab = it },
-                        sel = liveSel,
-                        onSel = { liveSel = it },
-                        chanState = chanState,
-                        catState = catState,
-                        restoreId = restoreId,
-                        onRestored = { restoreId = null },
-                        onRefresh = { reload++ },
-                        onPlay = { c, list ->
-                            playList = list
-                            playing = c
-                        },
-                        media = MediaState(vodCats, vods, serCats, seriesList, mediaLoading, mediaErr, cont),
-                        homeState = homeState,
-                        moviesState = moviesState,
-                        showsState = showsState,
-                        posterRestore = posterRestore,
-                        onPosterRestored = { posterRestore = null },
-                        onOpenMovie = { movieOpen = it },
-                        onOpenShow = {
-                            showSeason = null
-                            epRestore = null
-                            showOpen = it
-                        },
-                        onCont = { pr ->
-                            if (pr.item.kind == "movie") {
-                                movieOpen = vods.find { it.id == pr.item.id } ?: Vod(pr.item.id, pr.item.title, pr.item.image, "", pr.item.ext, 0L)
-                            } else {
-                                showSeason = pr.item.season
-                                epRestore = pr.item.id
-                                showOpen = seriesList.find { it.id == pr.item.seriesId } ?: Series(pr.item.seriesId, pr.item.title, pr.item.image, "", "", 0L)
-                            }
+                        onChange = {
+                            settings = it
+                            SettingsStore.save(ctx, it)
                         },
                         onSignOut = {
                             Store.clear(ctx)
+                            settingsOpen = false
                             login = null
                             profile = null
                             cats = emptyList()
@@ -278,15 +391,41 @@ fun App() {
                             seriesList = emptyList()
                         }
                     )
+                    p != null && sk != null -> SearchScreen(sk, query, { query = it }, vChans, vVods, vSeries, nav, searchList, searchGrid)
+                    p != null -> Home(
+                        profile = p,
+                        tab = tab,
+                        onTab = { tab = it },
+                        cats = vCats,
+                        chans = vChans,
+                        loading = loading,
+                        err = err,
+                        sel = liveSel,
+                        onSel = { liveSel = it },
+                        chanState = chanState,
+                        catState = catState,
+                        media = MediaState(vVodCats, vVods, vSerCats, vSeries, mediaLoading, mediaErr, cont, recentChans),
+                        homeState = homeState,
+                        moviesState = moviesState,
+                        showsState = showsState,
+                        nav = nav,
+                        onRefresh = { reload++ },
+                        onSearch = {
+                            query = ""
+                            searchKind = it
+                        },
+                        onSettings = { needPin("settings") }
+                    )
                     mode == "edit" -> ProfileEditor(
                         target = editTarget,
                         canDelete = editTarget != null && profiles.size > 1,
-                        onSave = { name, color ->
+                        pinSet = settings.pin.isNotBlank(),
+                        onSave = { name, color, isKids, isLocked ->
                             val t = editTarget
                             profiles = if (t == null) {
-                                profiles + Profile(System.currentTimeMillis().toString(), name, color)
+                                profiles + Profile(System.currentTimeMillis().toString(), name, color, isKids, isLocked)
                             } else {
-                                profiles.map { if (it.id == t.id) Profile(t.id, name, color) else it }
+                                profiles.map { if (it.id == t.id) Profile(t.id, name, color, isKids, isLocked) else it }
                             }
                             ProfileStore.save(ctx, profiles)
                             mode = "manage"
@@ -309,14 +448,26 @@ fun App() {
                                 editTarget = it
                                 mode = "edit"
                             } else {
-                                profile = it
+                                restoreKey = null
+                                searchKind = null
+                                if (it.locked && settings.pin.isNotBlank()) {
+                                    needPin("profile:" + it.id)
+                                } else {
+                                    profile = it
+                                }
                             }
                         },
                         onAdd = {
                             editTarget = null
                             mode = "edit"
                         },
-                        onManage = { mode = if (mode == "manage") "pick" else "manage" }
+                        onManage = {
+                            if (mode == "manage") {
+                                mode = "pick"
+                            } else {
+                                needPin("manage")
+                            }
+                        }
                     )
                 }
             }
@@ -403,9 +554,9 @@ fun PrimaryButton(label: String, modifier: Modifier = Modifier, onClick: () -> U
             .clip(RoundedCornerShape(50))
             .background(if (focused) Blue else Raised)
             .clickable(onClick = onClick)
-            .padding(horizontal = 36.dp, vertical = 14.dp)
+            .padding(horizontal = 32.dp, vertical = 14.dp)
     ) {
-        Text(label, color = if (focused) Ink else Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = if (focused) Ink else Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -421,8 +572,11 @@ fun Profiles(
         Text(if (managing) "Manage profiles" else "Who’s watching?", color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.ExtraBold)
         Spacer(Modifier.height(40.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            profiles.forEach { p -> Tile(p.name, Palette[p.color % Palette.size], managing) { onPick(p) } }
-            if (profiles.size < 5) Tile("Add profile", null, false) { onAdd() }
+            profiles.forEach { p ->
+                val tag = if (p.kids) "Kids" else if (p.locked) "Locked" else null
+                Tile(p.name, Palette[p.color % Palette.size], managing, tag) { onPick(p) }
+            }
+            if (profiles.size < 6) Tile("Add profile", null, false, null) { onAdd() }
         }
         Spacer(Modifier.height(36.dp))
         PrimaryButton(if (managing) "Done" else "Manage profiles") { onManage() }
@@ -430,7 +584,7 @@ fun Profiles(
 }
 
 @Composable
-fun Tile(name: String, color: Color?, edit: Boolean, onClick: () -> Unit) {
+fun Tile(name: String, color: Color?, edit: Boolean, tag: String?, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Column(
         Modifier
@@ -451,6 +605,7 @@ fun Tile(name: String, color: Color?, edit: Boolean, onClick: () -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         Text(name, color = if (focused) Color.White else Muted, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (tag != null) Text(tag, color = Muted, fontSize = 15.sp)
         if (edit) Text("Edit", color = Blue, fontSize = 16.sp)
     }
 }
@@ -459,24 +614,36 @@ fun Tile(name: String, color: Color?, edit: Boolean, onClick: () -> Unit) {
 fun ProfileEditor(
     target: Profile?,
     canDelete: Boolean,
-    onSave: (String, Int) -> Unit,
+    pinSet: Boolean,
+    onSave: (String, Int, Boolean, Boolean) -> Unit,
     onDelete: () -> Unit,
     onCancel: () -> Unit
 ) {
     var name by remember { mutableStateOf(target?.name ?: "") }
     var color by remember { mutableStateOf(target?.color ?: 0) }
+    var kids by remember { mutableStateOf(target?.kids ?: false) }
+    var locked by remember { mutableStateOf(target?.locked ?: false) }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Text(if (target == null) "New profile" else "Edit profile", color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.ExtraBold)
-        Spacer(Modifier.height(28.dp))
+        Text(if (target == null) "New profile" else "Edit profile", color = Color.White, fontSize = 36.sp, fontWeight = FontWeight.ExtraBold)
+        Spacer(Modifier.height(20.dp))
         Field("Name", name, { if (it.length <= 14) name = it })
         Text("Color", color = Muted, fontSize = 16.sp)
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Palette.forEachIndexed { i, c -> Swatch(c, i == color) { color = i } }
         }
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(18.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            PrimaryButton("Save") { if (name.isNotBlank()) onSave(name.trim(), color) }
+            PrimaryButton(if (kids) "Kids profile: On" else "Kids profile: Off") { kids = !kids }
+            PrimaryButton(if (locked) "Lock with PIN: On" else "Lock with PIN: Off") { locked = !locked }
+        }
+        if (locked && !pinSet) {
+            Spacer(Modifier.height(8.dp))
+            Text("Set a PIN in Settings, Parental controls, for the lock to work.", color = Muted, fontSize = 16.sp)
+        }
+        Spacer(Modifier.height(22.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            PrimaryButton("Save") { if (name.isNotBlank()) onSave(name.trim(), color, kids, locked) }
             PrimaryButton("Cancel") { onCancel() }
             if (canDelete) PrimaryButton("Delete") { onDelete() }
         }
@@ -500,46 +667,50 @@ fun Swatch(c: Color, selected: Boolean, onClick: () -> Unit) {
 @Composable
 fun Home(
     profile: Profile,
+    tab: String,
+    onTab: (String) -> Unit,
     cats: List<Cat>,
     chans: List<Chan>,
     loading: Boolean,
     err: String?,
-    updated: String,
-    tab: String,
-    onTab: (String) -> Unit,
     sel: String?,
     onSel: (String?) -> Unit,
     chanState: LazyListState,
     catState: LazyListState,
-    restoreId: String?,
-    onRestored: () -> Unit,
-    onRefresh: () -> Unit,
-    onPlay: (Chan, List<Chan>) -> Unit,
     media: MediaState,
     homeState: LazyListState,
     moviesState: LazyListState,
     showsState: LazyListState,
-    posterRestore: String?,
-    onPosterRestored: () -> Unit,
-    onOpenMovie: (Vod) -> Unit,
-    onOpenShow: (Series) -> Unit,
-    onCont: (Progress) -> Unit,
-    onSignOut: () -> Unit
+    nav: Nav,
+    onRefresh: () -> Unit,
+    onSearch: (String) -> Unit,
+    onSettings: () -> Unit
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             listOf("Home", "Live TV", "Shows", "Movies").forEach { t -> TabPill(t, t == tab) { onTab(t) } }
             Spacer(Modifier.weight(1f))
-            Text(if (loading || media.loading) "Updating…" else if (updated.isNotEmpty()) "Updated $updated" else "", color = Muted, fontSize = 16.sp)
+            if (loading || media.loading) Text("Updating…", color = Muted, fontSize = 16.sp)
+            if (tab != "Home") {
+                TabPill("Search", false) {
+                    onSearch(
+                        when (tab) {
+                            "Live TV" -> "live"
+                            "Shows" -> "show"
+                            else -> "movie"
+                        }
+                    )
+                }
+            }
             TabPill("Refresh", false) { onRefresh() }
-            TabPill("Sign out", false) { onSignOut() }
+            if (!profile.kids) TabPill("Settings", false) { onSettings() }
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(18.dp))
         when (tab) {
-            "Live TV" -> LiveScreen(cats, chans, loading, err, sel, onSel, chanState, catState, restoreId, onRestored, onPlay)
-            "Movies" -> MoviesScreen(media, moviesState, posterRestore, onPosterRestored, onOpenMovie, onCont)
-            "Shows" -> ShowsScreen(media, showsState, posterRestore, onPosterRestored, onOpenShow, onCont)
-            else -> HomeFeed(profile.name, media, homeState, posterRestore, onPosterRestored, onOpenMovie, onOpenShow, onCont)
+            "Live TV" -> LiveScreen(cats, chans, loading, err, sel, onSel, chanState, catState, nav)
+            "Movies" -> MoviesScreen(media, moviesState, nav)
+            "Shows" -> ShowsScreen(media, showsState, nav)
+            else -> HomeFeed(media, homeState, nav)
         }
     }
 }
@@ -555,7 +726,7 @@ fun TabPill(label: String, selected: Boolean, onClick: () -> Unit) {
             .clip(RoundedCornerShape(50))
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 8.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
         Text(label, color = fg, fontSize = 18.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
     }
@@ -571,30 +742,47 @@ fun LiveScreen(
     onSel: (String?) -> Unit,
     chanState: LazyListState,
     catState: LazyListState,
-    restoreId: String?,
-    onRestored: () -> Unit,
-    onPlay: (Chan, List<Chan>) -> Unit
+    nav: Nav
 ) {
     if (loading && chans.isEmpty()) {
         Text("Loading channels…", color = Muted, fontSize = 24.sp)
     } else if (err != null && chans.isEmpty()) {
         Text("Could not load channels: $err", color = Color(0xFFFF8A80), fontSize = 20.sp)
     } else {
-        val list = remember(sel, chans) { if (sel == null) chans else chans.filter { it.cat == sel } }
-        LaunchedEffect(restoreId) {
-            if (restoreId != null) {
-                val i = list.indexOfFirst { it.id == restoreId }
+        val favs = nav.favs.live
+        val list = remember(sel, chans, favs) {
+            when (sel) {
+                null -> chans
+                FAV -> chans.filter { favs.contains(it.id) }
+                else -> chans.filter { it.cat == sel }
+            }
+        }
+        val rk = nav.restoreKey
+        LaunchedEffect(rk) {
+            if (rk != null && rk.startsWith("live|")) {
+                val i = list.indexOfFirst { "live|" + it.id == rk }
                 if (i >= 0) chanState.scrollToItem(i)
             }
         }
         Row(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.width(300.dp).fillMaxHeight(), state = catState) {
+                item { CatRow("★ Favorites", sel == FAV) { onSel(FAV) } }
                 item { CatRow("All channels", sel == null) { onSel(null) } }
                 items(cats) { c -> CatRow(c.name, sel == c.id) { onSel(c.id) } }
             }
             Spacer(Modifier.width(28.dp))
-            LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = chanState) {
-                items(list) { c -> ChanRow(c, c.id == restoreId, onRestored) { onPlay(c, list) } }
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                if (sel == FAV && list.isEmpty()) {
+                    Text("No favorite channels yet. Hold OK on any channel to add it here.", color = Muted, fontSize = 20.sp)
+                }
+                LazyColumn(Modifier.fillMaxSize(), state = chanState) {
+                    items(list) { c ->
+                        val key = "live|" + c.id
+                        ChanRow(c, favs.contains(c.id), rk == key, nav.onRestored, { nav.toggleFav("live", c.id) }) {
+                            nav.playChan(c, list, key)
+                        }
+                    }
+                }
             }
         }
     }
@@ -629,18 +817,10 @@ fun CatRow(label: String, selected: Boolean, onFocus: () -> Unit) {
 }
 
 @Composable
-fun ChanRow(c: Chan, restore: Boolean, onRestored: () -> Unit, onClick: () -> Unit) {
+fun ChanRow(c: Chan, fav: Boolean, restore: Boolean, onRestored: () -> Unit, onLong: (() -> Unit)?, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val fr = remember { FocusRequester() }
-    LaunchedEffect(restore) {
-        if (restore) {
-            try {
-                fr.requestFocus()
-            } catch (e: Exception) {
-            }
-            onRestored()
-        }
-    }
+    RestoreFocus(restore, fr, onRestored)
     Row(
         Modifier
             .fillMaxWidth()
@@ -650,11 +830,17 @@ fun ChanRow(c: Chan, restore: Boolean, onRestored: () -> Unit, onClick: () -> Un
             .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(12.dp))
             .background(Panel)
             .focusRequester(fr)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .okClick(onLong, onClick)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("${c.num}", color = Muted, fontSize = 18.sp, modifier = Modifier.width(64.dp))
+        Text("${c.num}", color = Muted, fontSize = 18.sp, modifier = Modifier.width(56.dp))
+        Box(Modifier.size(56.dp, 36.dp), contentAlignment = Alignment.Center) {
+            if (c.icon.isNotBlank()) {
+                AsyncImage(model = c.icon, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            }
+        }
+        Spacer(Modifier.width(14.dp))
         Text(
             c.name,
             color = Color.White,
@@ -664,11 +850,12 @@ fun ChanRow(c: Chan, restore: Boolean, onRestored: () -> Unit, onClick: () -> Un
             style = TextStyle(textDirection = TextDirection.Content),
             modifier = Modifier.weight(1f)
         )
+        if (fav) Text("★", color = Blue, fontSize = 22.sp)
     }
 }
 
 @Composable
-fun PlayerScreen(login: Login, chan: Chan, onStep: (Int) -> Unit) {
+fun PlayerScreen(login: Login, chan: Chan, settings: AppSettings, onStep: (Int) -> Unit) {
     val ctx = LocalContext.current
     val view = LocalView.current
     var attempt by remember(chan.id) { mutableStateOf(0) }
@@ -679,7 +866,9 @@ fun PlayerScreen(login: Login, chan: Chan, onStep: (Int) -> Unit) {
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent("Mozilla/5.0")
             .setAllowCrossProtocolRedirects(true)
-        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+        val player = ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+        applyLangs(player, settings)
+        player
     }
     DisposableEffect(Unit) {
         view.keepScreenOn = true
