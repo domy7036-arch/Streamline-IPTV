@@ -10,19 +10,8 @@ android {
         applicationId = "app.iptv.player"
         minSdk = 24
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.1"
-    }
-    signingConfigs {
-        create("shared") {
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
-    }
-    buildTypes {
-        getByName("debug") { signingConfig = signingConfigs.getByName("shared") }
+        versionCode = 1
+        versionName = "0.1"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -37,8 +26,4 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.media3:media3-exoplayer:1.4.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
-    implementation("androidx.media3:media3-ui:1.4.1")
-    implementation("io.coil-kt:coil-compose:2.7.0")
 }
