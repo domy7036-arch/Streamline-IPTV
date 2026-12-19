@@ -12,6 +12,27 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
+data class Info(
+    val plot: String = "",
+    val cast: String = "",
+    val director: String = "",
+    val genre: String = "",
+    val year: String = "",
+    val rating: String = "",
+    val duration: String = "",
+    val trailer: String = ""
+)
+data class HistEntry(
+    val kind: String,
+    val id: String,
+    val title: String,
+    val image: String,
+    val ext: String,
+    val seriesId: String,
+    val season: Int,
+    val at: Long
+)
+
 data class Login(val server: String, val user: String, val pass: String)
 data class Cat(val id: String, val name: String)
 data class Vod(val id: String, val name: String, val icon: String, val cat: String, val ext: String, val added: Long)
@@ -231,6 +252,48 @@ object ProgressStore {
     }
 }
 
+object HistoryStore {
+    private fun prefs(c: Context) = c.getSharedPreferences("history", Context.MODE_PRIVATE)
+
+    fun all(c: Context, profileId: String): List<HistEntry> {
+        val raw = prefs(c).getString("h_$profileId", null) ?: return emptyList()
+        return try {
+            val a = JSONArray(raw)
+            (0 until a.length()).map {
+                val o = a.getJSONObject(it)
+                HistEntry(o.optString("kind"), o.optString("id"), o.optString("title"), o.optString("image"),
+                    o.optString("ext"), o.optString("seriesId"), o.optInt("season"), o.optLong("at"))
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun write(c: Context, profileId: String, list: List<HistEntry>) {
+        val a = JSONArray()
+        list.forEach { x ->
+            a.put(
+                JSONObject().put("kind", x.kind).put("id", x.id).put("title", x.title).put("image", x.image)
+                    .put("ext", x.ext).put("seriesId", x.seriesId).put("season", x.season).put("at", x.at)
+            )
+        }
+        prefs(c).edit().putString("h_$profileId", a.toString()).apply()
+    }
+
+    fun add(c: Context, profileId: String, e: HistEntry) {
+        val rest = all(c, profileId).filter { !(it.kind == e.kind && it.id == e.id) }
+        write(c, profileId, (listOf(e) + rest).take(200))
+    }
+
+    fun remove(c: Context, profileId: String, e: HistEntry) {
+        write(c, profileId, all(c, profileId).filter { !(it.kind == e.kind && it.id == e.id) })
+    }
+
+    fun clear(c: Context, profileId: String) {
+        prefs(c).edit().remove("h_$profileId").apply()
+    }
+}
+
 object PictureStore {
     private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -316,8 +379,52 @@ object Xtream {
         return out.sortedBy { it.start }
     }
 
-    fun episodes(l: Login, seriesId: String): List<Episode> {
+    fun infoFrom(o: JSONObject?): Info {
+        if (o == null) return Info()
+        fun pick(vararg keys: String): String {
+            for (k in keys) {
+                val v = o.optString(k).trim()
+                if (v.isNotEmpty() && v != "null") return v
+            }
+            return ""
+        }
+        val date = pick("releasedate", "release_date", "releaseDate", "year")
+        val yt = pick("youtube_trailer", "trailer")
+        val trailer = when {
+            yt.isEmpty() -> ""
+            yt.contains("v=") -> yt.substringAfter("v=").substringBefore("&")
+            yt.contains("youtu.be/") -> yt.substringAfter("youtu.be/").substringBefore("?")
+            yt.contains("/") -> yt.substringAfterLast("/")
+            else -> yt
+        }
+        val r = pick("rating", "rating_5based")
+        val rating = r.toDoubleOrNull()?.let { if (it <= 0.0) "" else "%.1f".format(java.util.Locale.US, it) } ?: r
+        return Info(
+            plot = pick("plot", "description"),
+            cast = pick("cast", "actors"),
+            director = pick("director"),
+            genre = pick("genre"),
+            year = date.take(4),
+            rating = rating,
+            duration = pick("duration"),
+            trailer = trailer
+        )
+    }
+
+    fun vodInfo(l: Login, id: String): Info {
+        val j = JSONObject(get(l, "get_vod_info&vod_id=" + id))
+        return infoFrom(j.optJSONObject("info"))
+    }
+
+    fun seriesAll(l: Login, seriesId: String): Pair<Info, List<Episode>> {
         val j = JSONObject(get(l, "get_series_info&series_id=" + seriesId))
+        return Pair(infoFrom(j.optJSONObject("info")), episodesFrom(j))
+    }
+
+    fun episodes(l: Login, seriesId: String): List<Episode> =
+        episodesFrom(JSONObject(get(l, "get_series_info&series_id=" + seriesId)))
+
+    private fun episodesFrom(j: JSONObject): List<Episode> {
         val out = mutableListOf<Episode>()
         fun addArr(a: JSONArray, seasonKey: Int?) {
             for (i in 0 until a.length()) {

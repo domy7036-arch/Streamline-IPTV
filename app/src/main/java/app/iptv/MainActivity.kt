@@ -79,6 +79,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { App() }
     }
+
+    override fun onStart() {
+        super.onStart()
+        Remote.start(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Remote.stop()
+        Remote.detach(this)
+    }
 }
 
 @Composable
@@ -126,6 +137,9 @@ fun App() {
     var recentVer by remember { mutableStateOf(0) }
     var searchKind by remember { mutableStateOf<String?>(null) }
     var numMsg by remember { mutableStateOf<String?>(null) }
+    var histVer by remember { mutableStateOf(0) }
+    var multi by remember { mutableStateOf<List<Chan?>?>(null) }
+    var multiFrom by remember { mutableStateOf<String?>(null) }
     var catchupChan by remember { mutableStateOf<Chan?>(null) }
     var catchupFrom by remember { mutableStateOf<String?>(null) }
     var cuRestore by remember { mutableStateOf<String?>(null) }
@@ -137,6 +151,7 @@ fun App() {
     val chanState = rememberLazyListState()
     val catState = rememberLazyListState()
     val homeState = rememberLazyListState()
+    val histState = rememberLazyListState()
     val moviesState = rememberLazyListState()
     val showsState = rememberLazyListState()
     val searchList = rememberLazyListState()
@@ -203,12 +218,49 @@ fun App() {
         RecentStore.get(ctx, pid).mapNotNull { byId[it] }
     }
 
+    val history = remember(pid, histVer) { if (p == null) emptyList() else HistoryStore.all(ctx, pid) }
+    val becMovie = remember(history, vVods) {
+        val last = history.firstOrNull { it.kind == "movie" }
+        val src = last?.let { h -> vVods.firstOrNull { it.id == h.id } }
+        if (src == null) null else {
+            val seen = history.filter { it.kind == "movie" }.map { it.id }.toSet()
+            val list = vVods.filter { it.cat == src.cat && !seen.contains(it.id) }.sortedByDescending { it.added }.take(20)
+            if (list.isEmpty()) null else Pair(src.name, list)
+        }
+    }
+    val becShow = remember(history, vSeries) {
+        val last = history.firstOrNull { it.kind == "episode" }
+        val src = last?.let { h -> vSeries.firstOrNull { it.id == h.seriesId } }
+        if (src == null) null else {
+            val seen = history.filter { it.kind == "episode" }.map { it.seriesId }.toSet()
+            val list = vSeries.filter { it.cat == src.cat && !seen.contains(it.id) }.sortedByDescending { it.modified }.take(20)
+            if (list.isEmpty()) null else Pair(src.name, list)
+        }
+    }
+
     val pl = playing
     LaunchedEffect(pl?.id) {
         if (pl != null && p != null) {
             RecentStore.add(ctx, pid, pl.id)
             recentVer++
+            HistoryStore.add(ctx, pid, HistEntry("live", pl.id, pl.name, pl.icon, "", "", 0, System.currentTimeMillis()))
+            histVer++
         }
+    }
+    val vpNow = vodPlaying
+    LaunchedEffect(vpNow?.id) {
+        if (vpNow != null && p != null && (vpNow.kind == "movie" || vpNow.kind == "episode")) {
+            HistoryStore.add(
+                ctx, pid,
+                HistEntry(vpNow.kind, vpNow.id, vpNow.title, vpNow.image, vpNow.ext, vpNow.seriesId, vpNow.season, System.currentTimeMillis())
+            )
+            histVer++
+        }
+    }
+    val skNow = searchKind
+    DisposableEffect(skNow) {
+        Remote.onText = if (skNow != null) ({ t: String -> query = t }) else null
+        onDispose { Remote.onText = null }
     }
 
     fun doAction(a: String) {
@@ -231,7 +283,7 @@ fun App() {
         }
     }
 
-    val backOn = pinFor != null || vodPlaying != null || playing != null || catchupChan != null || movieOpen != null || showOpen != null ||
+    val backOn = pinFor != null || vodPlaying != null || multi != null || playing != null || catchupChan != null || movieOpen != null || showOpen != null ||
         settingsOpen || searchKind != null || profile != null || mode != "pick"
     BackHandler(enabled = backOn) {
         if (pinFor != null) {
@@ -248,6 +300,9 @@ fun App() {
             }
             vodPlaying = null
             progVer++
+        } else if (multi != null) {
+            restoreKey = multiFrom
+            multi = null
         } else if (playing != null) {
             restoreKey = chanFrom
             playing = null
@@ -318,6 +373,40 @@ fun App() {
             progVer++
             numMsg = "Removed from Continue watching"
         },
+        openHist = { e, from ->
+            when (e.kind) {
+                "live" -> {
+                    val c = vChans.firstOrNull { it.id == e.id }
+                    if (c != null) {
+                        chanFrom = from
+                        playList = vChans
+                        playing = c
+                    } else {
+                        numMsg = "That channel isn't available anymore"
+                    }
+                }
+                "movie" -> {
+                    detailFrom = from
+                    movieOpen = vods.find { it.id == e.id } ?: Vod(e.id, e.title, e.image, "", e.ext, 0L)
+                }
+                else -> {
+                    detailFrom = from
+                    showSeason = e.season
+                    epRestore = e.id
+                    showOpen = seriesList.find { it.id == e.seriesId } ?: Series(e.seriesId, e.title.substringBefore(" · "), e.image, "", "", 0L)
+                }
+            }
+        },
+        removeHist = { e ->
+            HistoryStore.remove(ctx, pid, e)
+            histVer++
+            numMsg = "Removed from history"
+        },
+        clearHist = {
+            HistoryStore.clear(ctx, pid)
+            histVer++
+            numMsg = "History cleared"
+        },
         openCatchup = { c, from ->
             catchupFrom = from
             catchupChan = c
@@ -380,7 +469,7 @@ fun App() {
         }
     }
 
-    val digitsOn = l != null && pinFor == null && vodPlaying == null &&
+    val digitsOn = l != null && pinFor == null && vodPlaying == null && multi == null &&
         (playing != null || (profile != null && catchupChan == null && movieOpen == null && showOpen == null && !settingsOpen && searchKind == null && tab == "Live TV"))
 
     val vp = vodPlaying
@@ -435,6 +524,22 @@ fun App() {
                     progVer++
                 }
             }
+        } else if (l != null && multi != null) {
+            val slots = multi ?: emptyList()
+            MultiView(
+                login = l,
+                slots = slots,
+                chans = vChans,
+                favs = favs.live,
+                onSet = { i, c ->
+                    multi = slots.mapIndexed { j, x -> if (j == i) c else x }
+                }
+            ) { c ->
+                chanFrom = multiFrom
+                if (playList.none { it.id == c.id }) playList = vChans
+                multi = null
+                playing = c
+            }
         } else if (l != null && pl != null) {
             PlayerScreen(
                 login = l,
@@ -442,6 +547,11 @@ fun App() {
                 settings = settings,
                 sleepLabel = sleepLabel,
                 onSleep = onSleep,
+                onMulti = {
+                    multiFrom = chanFrom
+                    multi = listOf(pl, null, null, null)
+                    playing = null
+                },
                 onStep = { d ->
                     val i = playList.indexOfFirst { it.id == pl.id }
                     val j = i + d
@@ -484,9 +594,9 @@ fun App() {
                             }
                         }
                     }
-                    p != null && mo != null -> {
+                    l != null && p != null && mo != null -> {
                         val pr = remember(mo.id, progVer) { ProgressStore.get(ctx, pid, "movie", mo.id) }
-                        MovieDetails(mo, pr, favs.movie.contains(mo.id), { nav.toggleFav("movie", mo.id) }) { start ->
+                        MovieDetails(l, mo, pr, favs.movie.contains(mo.id), { nav.toggleFav("movie", mo.id) }) { start ->
                             vodList = listOf(PlayItem("movie", mo.id, mo.name, mo.icon, mo.ext))
                             vodStart = start
                             vodPlaying = vodList[0]
@@ -537,8 +647,9 @@ fun App() {
                         onSel = { liveSel = it },
                         chanState = chanState,
                         catState = catState,
-                        media = MediaState(vVodCats, vVods, vSerCats, vSeries, mediaLoading, mediaErr, cont, recentChans),
+                        media = MediaState(vVodCats, vVods, vSerCats, vSeries, mediaLoading, mediaErr, cont, recentChans, history, becMovie, becShow),
                         homeState = homeState,
+                        histState = histState,
                         moviesState = moviesState,
                         showsState = showsState,
                         nav = nav,
@@ -862,6 +973,7 @@ fun Home(
     catState: LazyListState,
     media: MediaState,
     homeState: LazyListState,
+    histState: LazyListState,
     moviesState: LazyListState,
     showsState: LazyListState,
     nav: Nav,
@@ -871,10 +983,10 @@ fun Home(
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf("Home", "Live TV", "Shows", "Movies").forEach { t -> TabPill(t, t == tab) { onTab(t) } }
+            listOf("Home", "Live TV", "Shows", "Movies", "History").forEach { t -> TabPill(t, t == tab) { onTab(t) } }
             Spacer(Modifier.weight(1f))
             if (loading || media.loading) Text("Updating…", color = Muted, fontSize = 16.sp)
-            if (tab != "Home") {
+            if (tab != "Home" && tab != "History") {
                 TabPill("Search", false) {
                     onSearch(
                         when (tab) {
@@ -893,6 +1005,7 @@ fun Home(
             "Live TV" -> LiveScreen(cats, chans, loading, err, sel, onSel, chanState, catState, nav)
             "Movies" -> MoviesScreen(media, moviesState, nav)
             "Shows" -> ShowsScreen(media, showsState, nav)
+            "History" -> HistoryScreen(media.history, histState, nav)
             else -> HomeFeed(media, homeState, nav)
         }
     }
@@ -1112,6 +1225,7 @@ fun PlayerScreen(
     settings: AppSettings,
     sleepLabel: String,
     onSleep: () -> Unit,
+    onMulti: () -> Unit,
     onStep: (Int) -> Unit,
     onLast: () -> Unit
 ) {
@@ -1350,7 +1464,11 @@ fun PlayerScreen(
                 onSleep = onSleep,
                 onClose = { options = false },
                 fromHold = okLong[0],
-                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 40.dp)
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 40.dp),
+                onMulti = {
+                    options = false
+                    onMulti()
+                }
             )
         }
         if (reconnecting && !failed) {

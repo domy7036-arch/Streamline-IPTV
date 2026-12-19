@@ -84,7 +84,10 @@ class MediaState(
     val loading: Boolean,
     val err: String?,
     val cont: List<Progress>,
-    val recentChans: List<Chan>
+    val recentChans: List<Chan>,
+    val history: List<HistEntry> = emptyList(),
+    val becMovie: Pair<String, List<Vod>>? = null,
+    val becShow: Pair<String, List<Series>>? = null
 )
 
 class RowStates {
@@ -105,7 +108,10 @@ class Nav(
     val rows: RowStates,
     val login: Login?,
     val removeCont: (Progress) -> Unit,
-    val openCatchup: (Chan, String) -> Unit
+    val openCatchup: (Chan, String) -> Unit,
+    val openHist: (HistEntry, String) -> Unit,
+    val removeHist: (HistEntry) -> Unit,
+    val clearHist: () -> Unit
 )
 
 fun contList(all: List<Progress>): List<Progress> =
@@ -371,6 +377,14 @@ fun HomeFeed(m: MediaState, state: LazyListState, nav: Nav) {
         if (m.cont.isNotEmpty()) item {
             PosterRow("Continue watching  ·  hold OK to remove", "home:cont", m.cont, nav) { ContCard(it, "home:cont", nav) }
         }
+        val bm = m.becMovie
+        if (bm != null) item {
+            PosterRow("Because you watched " + bm.first, "home:becm", bm.second, nav) { MovieCard(it, "home:becm", nav) }
+        }
+        val bs = m.becShow
+        if (bs != null) item {
+            PosterRow("Because you watched " + bs.first, "home:becs", bs.second, nav) { ShowCard(it, "home:becs", nav) }
+        }
         if (m.recentChans.isNotEmpty()) item {
             PosterRow("Last watched channels", "home:ch", m.recentChans, nav) { ChanCard(it, m.recentChans, "home:ch", nav) }
         }
@@ -408,6 +422,10 @@ fun MoviesScreen(m: MediaState, state: LazyListState, nav: Nav) {
             if (cont.isNotEmpty()) item {
                 PosterRow("Continue watching  ·  hold OK to remove", "movies:cont", cont, nav) { ContCard(it, "movies:cont", nav) }
             }
+            val bm = m.becMovie
+            if (bm != null) item {
+                PosterRow("Because you watched " + bm.first, "movies:bec", bm.second, nav) { MovieCard(it, "movies:bec", nav) }
+            }
             item { PosterRow("Recently added", "movies:recent", recent, nav) { MovieCard(it, "movies:recent", nav) } }
             items(rows) { r ->
                 val key = "movies:" + r.first.id
@@ -438,6 +456,10 @@ fun ShowsScreen(m: MediaState, state: LazyListState, nav: Nav) {
             }
             if (cont.isNotEmpty()) item {
                 PosterRow("Continue watching  ·  hold OK to remove", "shows:cont", cont, nav) { ContCard(it, "shows:cont", nav) }
+            }
+            val bs = m.becShow
+            if (bs != null) item {
+                PosterRow("Because you watched " + bs.first, "shows:bec", bs.second, nav) { ShowCard(it, "shows:bec", nav) }
             }
             item { PosterRow("Recently added", "shows:recent", recent, nav) { ShowCard(it, "shows:recent", nav) } }
             items(rows) { r ->
@@ -568,9 +590,58 @@ fun SearchScreen(
     }
 }
 
+fun openTrailer(ctx: android.content.Context, id: String): Boolean {
+    val tries = listOf("vnd.youtube:" + id, "https://www.youtube.com/watch?v=" + id)
+    for (u in tries) {
+        try {
+            val i = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u))
+            i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(i)
+            return true
+        } catch (e: Exception) {
+        }
+    }
+    return false
+}
+
 @Composable
-fun MovieDetails(v: Vod, progress: Progress?, fav: Boolean, onFav: () -> Unit, onPlay: (Long) -> Unit) {
+fun InfoBlock(info: Info?, kindLabel: String, plotFallback: String, plotLines: Int) {
+    val facts = if (info == null) listOf(kindLabel) else listOf(
+        kindLabel,
+        info.year,
+        info.duration,
+        info.genre,
+        if (info.rating.isNotEmpty()) "★ " + info.rating else ""
+    ).filter { it.isNotBlank() }
+    Text(facts.joinToString("   ·   "), color = Muted, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val plot = info?.plot?.ifBlank { plotFallback } ?: plotFallback
+    if (plot.isNotBlank()) {
+        Spacer(Modifier.height(12.dp))
+        Text(plot, color = Color.White, fontSize = 17.sp, maxLines = plotLines, overflow = TextOverflow.Ellipsis, style = TextStyle(textDirection = TextDirection.Content))
+    }
+    if (info != null && info.cast.isNotBlank()) {
+        Spacer(Modifier.height(10.dp))
+        Text("Cast: " + info.cast, color = Muted, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, style = TextStyle(textDirection = TextDirection.Content))
+    }
+    if (info != null && info.director.isNotBlank()) {
+        Spacer(Modifier.height(4.dp))
+        Text("Director: " + info.director, color = Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(textDirection = TextDirection.Content))
+    }
+}
+
+@Composable
+fun MovieDetails(login: Login, v: Vod, progress: Progress?, fav: Boolean, onFav: () -> Unit, onPlay: (Long) -> Unit) {
+    val ctx = LocalContext.current
     val fr = remember { FocusRequester() }
+    var info by remember(v.id) { mutableStateOf<Info?>(null) }
+    var trailerMsg by remember(v.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(v.id) {
+        info = try {
+            withContext(Dispatchers.IO) { Xtream.vodInfo(login, v.id) }
+        } catch (e: Exception) {
+            Info()
+        }
+    }
     LaunchedEffect(v.id, progress?.pos) {
         delay(150)
         try {
@@ -596,8 +667,8 @@ fun MovieDetails(v: Vod, progress: Progress?, fav: Boolean, onFav: () -> Unit, o
                 style = TextStyle(textDirection = TextDirection.Content)
             )
             Spacer(Modifier.height(8.dp))
-            Text("Movie", color = Muted, fontSize = 18.sp)
-            Spacer(Modifier.height(28.dp))
+            InfoBlock(info, "Movie", "", 4)
+            Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (progress != null) {
                     PrimaryButton("Resume from " + fmt(progress.pos), Modifier.focusRequester(fr)) { onPlay(progress.pos) }
@@ -605,7 +676,18 @@ fun MovieDetails(v: Vod, progress: Progress?, fav: Boolean, onFav: () -> Unit, o
                 } else {
                     PrimaryButton("Play", Modifier.focusRequester(fr)) { onPlay(0L) }
                 }
+                val t = info?.trailer ?: ""
+                if (t.isNotEmpty()) {
+                    PrimaryButton("▶ Trailer") {
+                        if (!openTrailer(ctx, t)) trailerMsg = "YouTube isn't installed on this TV."
+                    }
+                }
                 PrimaryButton(if (fav) "★ In favorites" else "Add to favorites") { onFav() }
+            }
+            val tm = trailerMsg
+            if (tm != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(tm, color = Color(0xFFFF8A80), fontSize = 16.sp)
             }
         }
     }
@@ -630,9 +712,13 @@ fun ShowDetails(
     var err by remember(s.id) { mutableStateOf<String?>(null) }
     var season by remember(s.id) { mutableStateOf(startSeason ?: -1) }
     var picking by remember { mutableStateOf(false) }
+    var info by remember(s.id) { mutableStateOf<Info?>(null) }
+    var trailerMsg by remember(s.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(s.id) {
         try {
-            eps = withContext(Dispatchers.IO) { Xtream.episodes(login, s.id) }
+            val all = withContext(Dispatchers.IO) { Xtream.seriesAll(login, s.id) }
+            info = all.first
+            eps = all.second
         } catch (e: Exception) {
             err = e.message ?: "Could not load episodes"
         }
@@ -662,7 +748,17 @@ fun ShowDetails(
                 style = TextStyle(textDirection = TextDirection.Content)
             )
             Spacer(Modifier.height(8.dp))
-            Text(s.plot, color = Muted, fontSize = 15.sp, maxLines = 6, overflow = TextOverflow.Ellipsis, style = TextStyle(textDirection = TextDirection.Content))
+            val inf = info
+            val facts = if (inf == null) emptyList() else listOf(inf.year, inf.genre, if (inf.rating.isNotEmpty()) "★ " + inf.rating else "").filter { it.isNotBlank() }
+            if (facts.isNotEmpty()) {
+                Text(facts.joinToString("  ·  "), color = Muted, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+            }
+            Text(inf?.plot?.ifBlank { s.plot } ?: s.plot, color = Muted, fontSize = 15.sp, maxLines = 6, overflow = TextOverflow.Ellipsis, style = TextStyle(textDirection = TextDirection.Content))
+            if (inf != null && inf.cast.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text("Cast: " + inf.cast, color = Muted, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, style = TextStyle(textDirection = TextDirection.Content))
+            }
         }
         Spacer(Modifier.width(32.dp))
         Column(Modifier.weight(1f)) {
@@ -676,7 +772,18 @@ fun ShowDetails(
                     PrimaryButton(if (seasons.size > 1) "Season $cur  ▾" else "Season $cur") {
                         if (seasons.size > 1) picking = !picking
                     }
+                    val t = info?.trailer ?: ""
+                    if (t.isNotEmpty()) {
+                        PrimaryButton("▶ Trailer") {
+                            if (!openTrailer(ctx, t)) trailerMsg = "YouTube isn't installed on this TV."
+                        }
+                    }
                     PrimaryButton(if (fav) "★ In favorites" else "Add to favorites") { onFav() }
+                }
+                val tm = trailerMsg
+                if (tm != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(tm, color = Color(0xFFFF8A80), fontSize = 16.sp)
                 }
                 if (picking) {
                     Spacer(Modifier.height(12.dp))
@@ -820,7 +927,8 @@ fun PlayerOptions(
     onSleep: () -> Unit,
     onClose: () -> Unit,
     fromHold: Boolean,
-    modifier: Modifier
+    modifier: Modifier,
+    onMulti: (() -> Unit)? = null
 ) {
     val fr = remember { FocusRequester() }
     val armed = remember { booleanArrayOf(!fromHold) }
@@ -861,6 +969,7 @@ fun PlayerOptions(
         }
         OptionRow("Picture size", pictureName(picture), Modifier) { onPicture((picture + 1) % 3) }
         OptionRow("Sleep timer", sleepLabel, Modifier) { onSleep() }
+        if (onMulti != null) OptionRow("Multi-view", "Up to 4 channels", Modifier) { onMulti() }
         OptionRow("Close", "", Modifier) { onClose() }
         Spacer(Modifier.height(6.dp))
         Text("Press OK on a row to change it.", color = Muted, fontSize = 14.sp)

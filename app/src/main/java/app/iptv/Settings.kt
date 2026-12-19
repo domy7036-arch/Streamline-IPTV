@@ -91,7 +91,7 @@ fun SettingsScreen(
         Column(Modifier.width(250.dp)) {
             Text("Settings", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
             Spacer(Modifier.height(18.dp))
-            listOf("Playback", "Parental controls", "Categories", "Account").forEach { sec ->
+            listOf("Playback", "Parental controls", "Categories", "Phone remote", "Account").forEach { sec ->
                 CatRow(sec, section == sec) { section = sec }
             }
         }
@@ -155,11 +155,31 @@ fun SettingsScreen(
                         }
                     }
                 }
+                "Phone remote" -> {
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    var on by remember { mutableStateOf(Remote.enabled(ctx)) }
+                    var link by remember { mutableStateOf(Remote.link(ctx)) }
+                    SectionTitle("Phone remote")
+                    SettingRow("Phone remote", if (on) "On" else "Off") {
+                        on = !on
+                        val a = ctx as? android.app.Activity
+                        if (a != null) Remote.setEnabled(a, on)
+                        link = Remote.link(ctx)
+                    }
+                    if (on) {
+                        Spacer(Modifier.height(14.dp))
+                        Text("On your phone's browser, open:", color = Muted, fontSize = 18.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(link, color = Blue, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    Note("Your phone must be on the same Wi-Fi as the TV. It works while Streamline is open. The 4-digit code at the end keeps other people's phones out. Tip: add the page to your phone's home screen.")
+                }
                 else -> {
                     SectionTitle("Account")
                     SettingRow("Provider", hostOf(server)) { }
                     SettingRow("Last updated", if (updated.isBlank()) "—" else updated) { }
-                    SettingRow("App version", "1.3") { }
+                    SettingRow("App version", "1.4") { }
                     SettingRow("Sign out", "") { onSignOut() }
                     Note("Signing out removes your provider login from this TV. Profiles, favorites and resume points stay.")
                 }
