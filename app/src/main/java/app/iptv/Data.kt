@@ -4,6 +4,10 @@ import android.content.Context
 import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -16,6 +20,7 @@ data class Episode(val id: String, val num: Int, val title: String, val ext: Str
 data class PlayItem(val kind: String, val id: String, val title: String, val image: String, val ext: String, val seriesId: String = "", val season: Int = 0)
 data class Progress(val item: PlayItem, val pos: Long, val dur: Long, val at: Long)
 data class Profile(val id: String, val name: String, val color: Int, val kids: Boolean = false, val locked: Boolean = false)
+data class EpgItem(val title: String, val start: Long, val end: Long)
 data class Favs(val live: Set<String>, val movie: Set<String>, val show: Set<String>)
 data class AppSettings(
     val autoplay: Boolean = true,
@@ -133,6 +138,40 @@ object RecentStore {
     }
 }
 
+object Epg {
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<EpgItem>>>()
+    private val gate = Semaphore(4)
+
+    fun text(s: String): String {
+        if (s.isBlank()) return s
+        return try {
+            val t = String(android.util.Base64.decode(s, android.util.Base64.DEFAULT), Charsets.UTF_8).trim()
+            if (t.isEmpty() || t.contains('\uFFFD')) s else t
+        } catch (e: Exception) {
+            s
+        }
+    }
+
+    private fun upcoming(list: List<EpgItem>): List<EpgItem> {
+        val now = System.currentTimeMillis() / 1000
+        return list.filter { it.end > now }.take(2)
+    }
+
+    fun peek(id: String): List<EpgItem> = upcoming(cache[id]?.second ?: emptyList())
+
+    suspend fun get(l: Login, id: String): List<EpgItem> {
+        val hit = cache[id]
+        if (hit != null && System.currentTimeMillis() - hit.first < 10 * 60 * 1000) return upcoming(hit.second)
+        val list = try {
+            gate.withPermit { withContext(Dispatchers.IO) { Xtream.shortEpg(l, id) } }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        cache[id] = Pair(System.currentTimeMillis(), list)
+        return upcoming(list)
+    }
+}
+
 object ProgressStore {
     private fun prefs(c: Context) = c.getSharedPreferences("progress", Context.MODE_PRIVATE)
 
@@ -204,6 +243,19 @@ object Xtream {
             Series(o.optString("series_id"), o.optString("name"), o.optString("cover"), o.optString("category_id"),
                 o.optString("plot"), o.optString("last_modified").toLongOrNull() ?: 0L)
         }
+    }
+
+    fun shortEpg(l: Login, streamId: String): List<EpgItem> {
+        val j = JSONObject(get(l, "get_short_epg&stream_id=" + streamId + "&limit=4"))
+        val a = j.optJSONArray("epg_listings") ?: return emptyList()
+        val out = mutableListOf<EpgItem>()
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            val start = o.optString("start_timestamp").toLongOrNull() ?: continue
+            val end = o.optString("stop_timestamp").toLongOrNull() ?: o.optString("end_timestamp").toLongOrNull() ?: continue
+            out.add(EpgItem(Epg.text(o.optString("title")), start, end))
+        }
+        return out.sortedBy { it.start }
     }
 
     fun episodes(l: Login, seriesId: String): List<Episode> {

@@ -95,7 +95,8 @@ class Nav(
     val playMovie: (Vod) -> Unit,
     val favs: Favs,
     val toggleFav: (String, String) -> Unit,
-    val rows: RowStates
+    val rows: RowStates,
+    val login: Login?
 )
 
 fun contList(all: List<Progress>): List<Progress> =
@@ -513,7 +514,7 @@ fun SearchScreen(
                 LazyColumn(Modifier.fillMaxSize(), state = listState) {
                     items(res) { c ->
                         val key = "slive|" + c.id
-                        ChanRow(c, nav.favs.live.contains(c.id), nav.restoreKey == key, nav.onRestored, { nav.toggleFav("live", c.id) }) {
+                        ChanRow(c, nav.favs.live.contains(c.id), nav.restoreKey == key, nav.onRestored, { nav.toggleFav("live", c.id) }, nav.login) {
                             nav.playChan(c, res, key)
                         }
                     }

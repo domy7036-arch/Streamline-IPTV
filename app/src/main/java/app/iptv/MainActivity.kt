@@ -35,6 +35,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -296,15 +297,58 @@ fun App() {
             FavStore.toggle(ctx, pid, kind, id)
             favVer++
         },
-        rows = rows
+        rows = rows,
+        login = l
     )
+
+    var numBuf by remember { mutableStateOf("") }
+    var numMsg by remember { mutableStateOf<String?>(null) }
+    val byNum = remember(vChans) {
+        if (vChans.any { it.num > 0 }) vChans.associateBy { it.num } else vChans.withIndex().associate { (i, c) -> (i + 1) to c }
+    }
+    LaunchedEffect(numBuf) {
+        if (numBuf.isNotEmpty()) {
+            delay(1500)
+            val typed = numBuf
+            val target = typed.toIntOrNull()?.let { byNum[it] }
+            numBuf = ""
+            if (target != null) {
+                if (playing == null) chanFrom = "live|" + target.id
+                if (playList.none { it.id == target.id }) playList = vChans
+                playing = target
+            } else {
+                numMsg = "No channel $typed"
+            }
+        }
+    }
+    LaunchedEffect(numMsg) {
+        if (numMsg != null) {
+            delay(2000)
+            numMsg = null
+        }
+    }
+    val digitsOn = l != null && pinFor == null && vodPlaying == null &&
+        (playing != null || (profile != null && movieOpen == null && showOpen == null && !settingsOpen && searchKind == null && tab == "Live TV"))
 
     val vp = vodPlaying
     val mo = movieOpen
     val so = showOpen
     val sk = searchKind
     val pf = pinFor
-    Box(Modifier.fillMaxSize().background(Ink)) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Ink)
+            .onPreviewKeyEvent { e ->
+                val d = digitOf(e.key)
+                if (!digitsOn || d == null || e.type != KeyEventType.KeyDown) {
+                    false
+                } else {
+                    if (numBuf.length < 4) numBuf += d
+                    true
+                }
+            }
+    ) {
         if (l != null && vp != null) {
             VodPlayer(l, pid, vp, vodStart, settings, { d ->
                 val i = vodList.indexOfFirst { it.id == vp.id }
@@ -331,11 +375,26 @@ fun App() {
                 }
             }
         } else if (l != null && pl != null) {
-            PlayerScreen(l, pl, settings) { d ->
-                val i = playList.indexOfFirst { it.id == pl.id }
-                val j = i + d
-                if (i >= 0 && j >= 0 && j < playList.size) playing = playList[j]
-            }
+            PlayerScreen(
+                login = l,
+                chan = pl,
+                settings = settings,
+                onStep = { d ->
+                    val i = playList.indexOfFirst { it.id == pl.id }
+                    val j = i + d
+                    if (i >= 0 && j >= 0 && j < playList.size) playing = playList[j]
+                },
+                onLast = {
+                    val prevId = RecentStore.get(ctx, pid).firstOrNull { it != pl.id }
+                    val prev = vChans.firstOrNull { it.id == prevId }
+                    if (prev != null) {
+                        if (playList.none { it.id == prev.id }) playList = vChans
+                        playing = prev
+                    } else {
+                        numMsg = "No last channel yet"
+                    }
+                }
+            )
         } else {
             Box(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp)) {
                 when {
@@ -471,6 +530,32 @@ fun App() {
                     )
                 }
             }
+        }
+        if (numBuf.isNotEmpty()) {
+            Text(
+                numBuf,
+                color = Color.White,
+                fontSize = 56.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(40.dp)
+                    .background(Color(0xCC000000), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 28.dp, vertical = 10.dp)
+            )
+        }
+        val msg = numMsg
+        if (msg != null) {
+            Text(
+                msg,
+                color = Color.White,
+                fontSize = 22.sp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(40.dp)
+                    .background(Color(0xCC000000), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            )
         }
     }
 }
@@ -774,11 +859,13 @@ fun LiveScreen(
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 if (sel == FAV && list.isEmpty()) {
                     Text("No favorite channels yet. Hold OK on any channel to add it here.", color = Muted, fontSize = 20.sp)
+                } else {
+                    Text("Tip: type a channel number on your remote to jump straight to it.", color = Muted, fontSize = 15.sp, modifier = Modifier.padding(bottom = 6.dp))
                 }
                 LazyColumn(Modifier.fillMaxSize(), state = chanState) {
                     items(list) { c ->
                         val key = "live|" + c.id
-                        ChanRow(c, favs.contains(c.id), rk == key, nav.onRestored, { nav.toggleFav("live", c.id) }) {
+                        ChanRow(c, favs.contains(c.id), rk == key, nav.onRestored, { nav.toggleFav("live", c.id) }, nav.login) {
                             nav.playChan(c, list, key)
                         }
                     }
@@ -816,11 +903,30 @@ fun CatRow(label: String, selected: Boolean, onFocus: () -> Unit) {
     }
 }
 
+fun clock(sec: Long): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(sec * 1000))
+
 @Composable
-fun ChanRow(c: Chan, fav: Boolean, restore: Boolean, onRestored: () -> Unit, onLong: (() -> Unit)?, onClick: () -> Unit) {
+fun ChanRow(
+    c: Chan,
+    fav: Boolean,
+    restore: Boolean,
+    onRestored: () -> Unit,
+    onLong: (() -> Unit)?,
+    login: Login?,
+    onClick: () -> Unit
+) {
     var focused by remember { mutableStateOf(false) }
     val fr = remember { FocusRequester() }
+    var epg by remember(c.id) { mutableStateOf(Epg.peek(c.id)) }
     RestoreFocus(restore, fr, onRestored)
+    if (login != null) {
+        LaunchedEffect(c.id) {
+            delay(300)
+            epg = Epg.get(login, c.id)
+        }
+    }
+    val now = epg.firstOrNull()
+    val next = epg.getOrNull(1)
     Row(
         Modifier
             .fillMaxWidth()
@@ -841,26 +947,59 @@ fun ChanRow(c: Chan, fav: Boolean, restore: Boolean, onRestored: () -> Unit, onL
             }
         }
         Spacer(Modifier.width(14.dp))
-        Text(
-            c.name,
-            color = Color.White,
-            fontSize = 22.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = TextStyle(textDirection = TextDirection.Content),
-            modifier = Modifier.weight(1f)
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                c.name,
+                color = Color.White,
+                fontSize = 21.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(textDirection = TextDirection.Content)
+            )
+            if (now != null) {
+                Text(
+                    "Now · " + now.title + "   " + clock(now.start) + "–" + clock(now.end),
+                    color = if (focused) Color.White else Muted,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(textDirection = TextDirection.Content)
+                )
+                val total = (now.end - now.start).coerceAtLeast(1L)
+                val done = ((System.currentTimeMillis() / 1000 - now.start).toFloat() / total).coerceIn(0f, 1f)
+                Box(Modifier.padding(top = 4.dp).width(220.dp).height(3.dp).background(Color(0x33FFFFFF))) {
+                    Box(Modifier.fillMaxWidth(done).height(3.dp).background(Blue))
+                }
+            }
+            if (next != null && focused) {
+                Text(
+                    "Next · " + next.title + "   " + clock(next.start),
+                    color = Muted,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(textDirection = TextDirection.Content)
+                )
+            }
+        }
         if (fav) Text("★", color = Blue, fontSize = 22.sp)
     }
 }
 
 @Composable
-fun PlayerScreen(login: Login, chan: Chan, settings: AppSettings, onStep: (Int) -> Unit) {
+fun PlayerScreen(login: Login, chan: Chan, settings: AppSettings, onStep: (Int) -> Unit, onLast: () -> Unit) {
     val ctx = LocalContext.current
     val view = LocalView.current
-    var attempt by remember(chan.id) { mutableStateOf(0) }
+    var retries by remember(chan.id) { mutableStateOf(0) }
+    var reload by remember(chan.id) { mutableStateOf(0) }
     var failed by remember(chan.id) { mutableStateOf(false) }
-    var showTitle by remember(chan.id) { mutableStateOf(true) }
+    var reconnecting by remember(chan.id) { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(true) }
+    var infoTick by remember { mutableStateOf(0) }
+    var infoLong by remember { mutableStateOf(false) }
+    var epg by remember(chan.id) { mutableStateOf(Epg.peek(chan.id)) }
+    val goodExt = remember(chan.id) { arrayOf("ts") }
+    val lastExt = remember(chan.id) { arrayOf("ts") }
     val fr = remember { FocusRequester() }
     val exo = remember {
         val http = DefaultHttpDataSource.Factory()
@@ -869,6 +1008,16 @@ fun PlayerScreen(login: Login, chan: Chan, settings: AppSettings, onStep: (Int) 
         val player = ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
         applyLangs(player, settings)
         player
+    }
+    fun reconnect() {
+        if (retries < 6) {
+            retries++
+            reconnecting = true
+            reload++
+        } else {
+            reconnecting = false
+            failed = true
+        }
     }
     DisposableEffect(Unit) {
         view.keepScreenOn = true
@@ -880,22 +1029,48 @@ fun PlayerScreen(login: Login, chan: Chan, settings: AppSettings, onStep: (Int) 
     DisposableEffect(chan.id) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                if (attempt == 0) attempt = 1 else failed = true
+                reconnect()
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
+                    goodExt[0] = lastExt[0]
+                    retries = 0
+                    reconnecting = false
+                    failed = false
+                }
             }
         }
         exo.addListener(listener)
         onDispose { exo.removeListener(listener) }
     }
-    LaunchedEffect(chan.id, attempt) {
-        failed = false
-        exo.setMediaItem(MediaItem.fromUri(Xtream.liveUrl(login, chan.id, if (attempt == 0) "ts" else "m3u8")))
+    LaunchedEffect(chan.id, reload) {
+        if (reload > 0) delay((1500L * retries).coerceAtMost(6000L))
+        val ext = if (retries % 2 == 0) goodExt[0] else (if (goodExt[0] == "ts") "m3u8" else "ts")
+        lastExt[0] = ext
+        exo.setMediaItem(MediaItem.fromUri(Xtream.liveUrl(login, chan.id, ext)))
         exo.prepare()
         exo.playWhenReady = true
     }
     LaunchedEffect(chan.id) {
-        showTitle = true
-        delay(2000)
-        showTitle = false
+        var stuck = 0
+        while (true) {
+            delay(1000)
+            if (exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING) stuck++ else stuck = 0
+            if (stuck >= 20) {
+                stuck = 0
+                if (!failed) reconnect()
+            }
+        }
+    }
+    LaunchedEffect(chan.id) {
+        epg = Epg.get(login, chan.id)
+    }
+    LaunchedEffect(chan.id, infoTick) {
+        showInfo = true
+        delay(if (infoLong) 5000 else 2000)
+        showInfo = false
+        infoLong = false
     }
     LaunchedEffect(Unit) {
         try {
@@ -912,12 +1087,21 @@ fun PlayerScreen(login: Login, chan: Chan, settings: AppSettings, onStep: (Int) 
             .onKeyEvent { e ->
                 if (e.type == KeyEventType.KeyDown) {
                     when (e.key) {
-                        Key.DirectionUp -> {
+                        Key.DirectionUp, Key(android.view.KeyEvent.KEYCODE_CHANNEL_UP) -> {
                             onStep(1)
                             true
                         }
-                        Key.DirectionDown -> {
+                        Key.DirectionDown, Key(android.view.KeyEvent.KEYCODE_CHANNEL_DOWN) -> {
                             onStep(-1)
+                            true
+                        }
+                        Key.DirectionLeft, Key(android.view.KeyEvent.KEYCODE_LAST_CHANNEL) -> {
+                            onLast()
+                            true
+                        }
+                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key(android.view.KeyEvent.KEYCODE_INFO) -> {
+                            infoLong = true
+                            infoTick++
                             true
                         }
                         else -> false
@@ -938,26 +1122,70 @@ fun PlayerScreen(login: Login, chan: Chan, settings: AppSettings, onStep: (Int) 
             modifier = Modifier.fillMaxSize()
         )
         AnimatedVisibility(
-            visible = showTitle,
+            visible = showInfo,
             modifier = Modifier.align(Alignment.TopStart),
             enter = fadeIn(),
             exit = fadeOut()
         ) {
-            Text(
-                chan.name,
-                color = Color.White,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                style = TextStyle(textDirection = TextDirection.Content),
-                modifier = Modifier
+            val now = epg.firstOrNull()
+            val next = epg.getOrNull(1)
+            Column(
+                Modifier
                     .padding(32.dp)
-                    .background(Color(0x99000000), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .widthIn(max = 620.dp)
+                    .background(Color(0xB3000000), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    (if (chan.num > 0) "${chan.num}  " else "") + chan.name,
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(textDirection = TextDirection.Content)
+                )
+                if (now != null) {
+                    Text(
+                        "Now · " + now.title + "   " + clock(now.start) + "–" + clock(now.end),
+                        color = Color.White,
+                        fontSize = 17.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(textDirection = TextDirection.Content)
+                    )
+                }
+                if (next != null) {
+                    Text(
+                        "Next · " + next.title + "   " + clock(next.start),
+                        color = Muted,
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(textDirection = TextDirection.Content)
+                    )
+                }
+                if (infoLong) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Up and Down change channel · Left goes to your last channel · Type a number to jump", color = Muted, fontSize = 14.sp)
+                }
+            }
+        }
+        if (reconnecting && !failed) {
+            Text(
+                "Reconnecting…",
+                color = Color.White,
+                fontSize = 20.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(40.dp)
+                    .background(Color(0xB3000000), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
             )
         }
         if (failed) {
             Text(
-                "This channel could not be played. Press Up or Down for another, or Back.",
+                "This channel isn't working right now. Press Up or Down for another, or Back.",
                 color = Color(0xFFFF8A80),
                 fontSize = 24.sp,
                 modifier = Modifier.align(Alignment.Center)
