@@ -159,7 +159,7 @@ fun SettingsScreen(
                     SectionTitle("Account")
                     SettingRow("Provider", hostOf(server)) { }
                     SettingRow("Last updated", if (updated.isBlank()) "—" else updated) { }
-                    SettingRow("App version", "1.1") { }
+                    SettingRow("App version", "1.2") { }
                     SettingRow("Sign out", "") { onSignOut() }
                     Note("Signing out removes your provider login from this TV. Profiles, favorites and resume points stay.")
                 }

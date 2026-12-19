@@ -2,6 +2,7 @@
 
 package app.iptv
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,15 +60,21 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MediaState(
     val vodCats: List<Cat>,
@@ -96,7 +103,9 @@ class Nav(
     val favs: Favs,
     val toggleFav: (String, String) -> Unit,
     val rows: RowStates,
-    val login: Login?
+    val login: Login?,
+    val removeCont: (Progress) -> Unit,
+    val openCatchup: (Chan, String) -> Unit
 )
 
 fun contList(all: List<Progress>): List<Progress> =
@@ -259,7 +268,7 @@ fun ShowCard(s: Series, row: String, nav: Nav) {
 @Composable
 fun ContCard(pr: Progress, row: String, nav: Nav) {
     val key = row + "|" + pr.item.kind + pr.item.id
-    PosterCard(pr.item.title, pr.item.image, frac(pr), false, nav.restoreKey == key, nav.onRestored, null) {
+    PosterCard(pr.item.title, pr.item.image, frac(pr), false, nav.restoreKey == key, nav.onRestored, { nav.removeCont(pr) }) {
         nav.openCont(pr, key)
     }
 }
@@ -360,7 +369,7 @@ fun HomeFeed(m: MediaState, state: LazyListState, nav: Nav) {
     LazyColumn(Modifier.fillMaxSize(), state = state) {
         if (featured.isNotEmpty()) item { Banner(featured, nav) }
         if (m.cont.isNotEmpty()) item {
-            PosterRow("Continue watching", "home:cont", m.cont, nav) { ContCard(it, "home:cont", nav) }
+            PosterRow("Continue watching  ·  hold OK to remove", "home:cont", m.cont, nav) { ContCard(it, "home:cont", nav) }
         }
         if (m.recentChans.isNotEmpty()) item {
             PosterRow("Last watched channels", "home:ch", m.recentChans, nav) { ChanCard(it, m.recentChans, "home:ch", nav) }
@@ -397,7 +406,7 @@ fun MoviesScreen(m: MediaState, state: LazyListState, nav: Nav) {
                 item { Hint("Tip: hold OK on any movie to add it to My favorites.") }
             }
             if (cont.isNotEmpty()) item {
-                PosterRow("Continue watching", "movies:cont", cont, nav) { ContCard(it, "movies:cont", nav) }
+                PosterRow("Continue watching  ·  hold OK to remove", "movies:cont", cont, nav) { ContCard(it, "movies:cont", nav) }
             }
             item { PosterRow("Recently added", "movies:recent", recent, nav) { MovieCard(it, "movies:recent", nav) } }
             items(rows) { r ->
@@ -428,7 +437,7 @@ fun ShowsScreen(m: MediaState, state: LazyListState, nav: Nav) {
                 item { Hint("Tip: hold OK on any show to add it to My favorites.") }
             }
             if (cont.isNotEmpty()) item {
-                PosterRow("Continue watching", "shows:cont", cont, nav) { ContCard(it, "shows:cont", nav) }
+                PosterRow("Continue watching  ·  hold OK to remove", "shows:cont", cont, nav) { ContCard(it, "shows:cont", nav) }
             }
             item { PosterRow("Recently added", "shows:recent", recent, nav) { ShowCard(it, "shows:recent", nav) } }
             items(rows) { r ->
@@ -514,7 +523,10 @@ fun SearchScreen(
                 LazyColumn(Modifier.fillMaxSize(), state = listState) {
                     items(res) { c ->
                         val key = "slive|" + c.id
-                        ChanRow(c, nav.favs.live.contains(c.id), nav.restoreKey == key, nav.onRestored, { nav.toggleFav("live", c.id) }, nav.login) {
+                        ChanRow(
+                            c, nav.favs.live.contains(c.id), nav.restoreKey == key, nav.onRestored, { nav.toggleFav("live", c.id) }, nav.login,
+                            if (c.archive > 0) ({ nav.openCatchup(c, key) }) else null
+                        ) {
                             nav.playChan(c, res, key)
                         }
                     }
@@ -728,6 +740,133 @@ fun EpisodeRow(ep: Episode, p: Progress?, restore: Boolean, onRestored: () -> Un
     }
 }
 
+class TrackChoice(val label: String, val group: Tracks.Group?)
+
+fun trackLabel(g: Tracks.Group, fallback: String): String {
+    val f = g.getTrackFormat(0)
+    val label = f.label
+    if (!label.isNullOrBlank()) return label
+    val lang = f.language
+    if (lang != null && lang != "und") {
+        val name = Locale.forLanguageTag(lang).displayLanguage
+        if (name.isNotBlank()) return name
+    }
+    return fallback
+}
+
+fun audioChoices(t: Tracks): List<TrackChoice> =
+    t.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.mapIndexed { i, g -> TrackChoice(trackLabel(g, "Audio " + (i + 1)), g) }
+
+fun textChoices(t: Tracks): List<TrackChoice> =
+    listOf(TrackChoice("Off", null)) +
+        t.groups.filter { it.type == C.TRACK_TYPE_TEXT }.mapIndexed { i, g -> TrackChoice(trackLabel(g, "Subtitles " + (i + 1)), g) }
+
+fun pickTrack(exo: ExoPlayer, type: Int, g: Tracks.Group?) {
+    val b = exo.trackSelectionParameters.buildUpon()
+    if (g == null) {
+        b.setTrackTypeDisabled(type, true)
+    } else {
+        b.setTrackTypeDisabled(type, false)
+        b.setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0))
+    }
+    exo.trackSelectionParameters = b.build()
+}
+
+fun pictureName(i: Int): String = when (i) {
+    1 -> "Fill"
+    2 -> "Zoom"
+    else -> "Fit"
+}
+
+fun resizeModeOf(i: Int): Int = when (i) {
+    1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+    2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+}
+
+fun isOkKey(k: Key): Boolean = k == Key.DirectionCenter || k == Key.Enter || k == Key.NumPadEnter
+
+fun isMenuKey(k: Key): Boolean =
+    k == Key(android.view.KeyEvent.KEYCODE_MENU) || k == Key(android.view.KeyEvent.KEYCODE_SETTINGS)
+
+@Composable
+fun OptionRow(label: String, value: String, modifier: Modifier, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .onFocusChanged { focused = it.isFocused }
+            .background(if (focused) Blue else Raised)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = if (focused) Ink else Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        if (value.isNotEmpty()) {
+            Text(value, color = if (focused) Ink else Muted, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+fun PlayerOptions(
+    exo: ExoPlayer,
+    tracks: Tracks,
+    picture: Int,
+    onPicture: (Int) -> Unit,
+    sleepLabel: String,
+    onSleep: () -> Unit,
+    onClose: () -> Unit,
+    fromHold: Boolean,
+    modifier: Modifier
+) {
+    val fr = remember { FocusRequester() }
+    val armed = remember { booleanArrayOf(!fromHold) }
+    LaunchedEffect(Unit) {
+        delay(60)
+        try {
+            fr.requestFocus()
+        } catch (e: Exception) {
+        }
+    }
+    val audio = remember(tracks) { audioChoices(tracks) }
+    val text = remember(tracks) { textChoices(tracks) }
+    val ai = audio.indexOfFirst { it.group?.isSelected == true }.coerceAtLeast(0)
+    val tiRaw = text.indexOfFirst { it.group?.isSelected == true }
+    val ti = if (tiRaw < 0) 0 else tiRaw
+    Column(
+        modifier
+            .width(440.dp)
+            .onPreviewKeyEvent { e ->
+                if (!armed[0] && isOkKey(e.key)) {
+                    if (e.type == KeyEventType.KeyUp) armed[0] = true
+                    true
+                } else {
+                    armed[0] = true
+                    false
+                }
+            }
+            .background(Color(0xE6101218), RoundedCornerShape(18.dp))
+            .padding(20.dp)
+    ) {
+        Text("Options", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        OptionRow("Audio", if (audio.isEmpty()) "Default" else audio[ai].label, Modifier.focusRequester(fr)) {
+            if (audio.size > 1) pickTrack(exo, C.TRACK_TYPE_AUDIO, audio[(ai + 1) % audio.size].group)
+        }
+        OptionRow("Subtitles", if (text.size == 1) "None available" else text[ti].label, Modifier) {
+            if (text.size > 1) pickTrack(exo, C.TRACK_TYPE_TEXT, text[(ti + 1) % text.size].group)
+        }
+        OptionRow("Picture size", pictureName(picture), Modifier) { onPicture((picture + 1) % 3) }
+        OptionRow("Sleep timer", sleepLabel, Modifier) { onSleep() }
+        OptionRow("Close", "", Modifier) { onClose() }
+        Spacer(Modifier.height(6.dp))
+        Text("Press OK on a row to change it.", color = Muted, fontSize = 14.sp)
+    }
+}
+
 @Composable
 fun VodPlayer(
     login: Login,
@@ -735,6 +874,8 @@ fun VodPlayer(
     item: PlayItem,
     startPos: Long,
     settings: AppSettings,
+    sleepLabel: String,
+    onSleep: () -> Unit,
     onStep: (Int) -> Unit,
     onEnded: () -> Unit
 ) {
@@ -748,6 +889,10 @@ fun VodPlayer(
     var pos by remember { mutableStateOf(0L) }
     var dur by remember { mutableStateOf(0L) }
     var paused by remember { mutableStateOf(false) }
+    var tracks by remember { mutableStateOf(Tracks.EMPTY) }
+    var options by remember { mutableStateOf(false) }
+    var picture by remember { mutableStateOf(PictureStore.get(ctx)) }
+    val okLong = remember { booleanArrayOf(false) }
     val exo = remember {
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent("Mozilla/5.0")
@@ -757,11 +902,13 @@ fun VodPlayer(
         player
     }
     fun save() {
+        if (item.kind == "catchup") return
         val d = exo.duration
         if (d != C.TIME_UNSET && d > 0) {
             ProgressStore.save(ctx, profileId, Progress(item, exo.currentPosition, d, System.currentTimeMillis()))
         }
     }
+    BackHandler(enabled = options) { options = false }
     DisposableEffect(Unit) {
         view.keepScreenOn = true
         val listener = object : Player.Listener {
@@ -771,6 +918,10 @@ fun VodPlayer(
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) endCb()
+            }
+
+            override fun onTracksChanged(t: Tracks) {
+                tracks = t
             }
         }
         exo.addListener(listener)
@@ -809,10 +960,14 @@ fun VodPlayer(
         delay(3500)
         showUi = false
     }
-    LaunchedEffect(Unit) {
-        try {
-            fr.requestFocus()
-        } catch (e: Exception) {
+    LaunchedEffect(options) {
+        if (!options) {
+            okLong[0] = false
+            delay(60)
+            try {
+                fr.requestFocus()
+            } catch (e: Exception) {
+            }
         }
     }
     Box(
@@ -822,11 +977,30 @@ fun VodPlayer(
             .focusRequester(fr)
             .focusable()
             .onKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown) {
+                if (options) {
                     false
+                } else if (isOkKey(e.key)) {
+                    if (e.type == KeyEventType.KeyDown) {
+                        if (e.nativeKeyEvent.repeatCount == 1) {
+                            okLong[0] = true
+                            options = true
+                        }
+                    } else if (e.type == KeyEventType.KeyUp) {
+                        if (!okLong[0]) {
+                            exo.playWhenReady = !exo.playWhenReady
+                            uiTick++
+                        }
+                        okLong[0] = false
+                    }
+                    true
+                } else if (e.type != KeyEventType.KeyDown) {
+                    false
+                } else if (isMenuKey(e.key)) {
+                    options = true
+                    true
                 } else {
                     when (e.key) {
-                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause -> {
+                        Key.MediaPlayPause -> {
                             exo.playWhenReady = !exo.playWhenReady
                             uiTick++
                             true
@@ -875,10 +1049,11 @@ fun VodPlayer(
                     setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
                 }
             },
+            update = { it.resizeMode = resizeModeOf(picture) },
             modifier = Modifier.fillMaxSize()
         )
         AnimatedVisibility(
-            visible = showUi || paused,
+            visible = (showUi || paused) && !options,
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = fadeIn(),
             exit = fadeOut()
@@ -910,15 +1085,133 @@ fun VodPlayer(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (item.kind == "episode") "OK pause or play · Left and Right skip 10 seconds · Up next episode · Down previous episode"
-                    else "OK pause or play · Left and Right skip 10 seconds",
+                    if (item.kind == "episode") "OK pause · Hold OK for options · Left/Right skip 10s · Up next episode · Down previous"
+                    else "OK pause · Hold OK for options · Left/Right skip 10s",
                     color = Muted,
                     fontSize = 14.sp
                 )
             }
         }
+        if (options) {
+            PlayerOptions(
+                exo = exo,
+                tracks = tracks,
+                picture = picture,
+                onPicture = {
+                    picture = it
+                    PictureStore.set(ctx, it)
+                },
+                sleepLabel = sleepLabel,
+                onSleep = onSleep,
+                onClose = { options = false },
+                fromHold = okLong[0],
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 40.dp)
+            )
+        }
         if (failed) {
             Text("This could not be played. Press Back.", color = Color(0xFFFF8A80), fontSize = 24.sp, modifier = Modifier.align(Alignment.Center))
         }
+    }
+}
+
+@Composable
+fun CatchupScreen(
+    login: Login,
+    chan: Chan,
+    restoreKey: String?,
+    onRestored: () -> Unit,
+    state: LazyListState,
+    onPlay: (ArchiveItem) -> Unit
+) {
+    var shows by remember(chan.id) { mutableStateOf<List<ArchiveItem>>(emptyList()) }
+    var loading by remember(chan.id) { mutableStateOf(true) }
+    var err by remember(chan.id) { mutableStateOf<String?>(null) }
+    val firstFr = remember { FocusRequester() }
+    LaunchedEffect(chan.id) {
+        try {
+            shows = withContext(Dispatchers.IO) { Xtream.archive(login, chan.id) }
+        } catch (e: Exception) {
+            err = e.message ?: "Could not load catch-up"
+        }
+        loading = false
+    }
+    LaunchedEffect(shows) {
+        if (shows.isNotEmpty() && restoreKey == null) {
+            state.scrollToItem(0)
+            delay(120)
+            try {
+                firstFr.requestFocus()
+            } catch (e: Exception) {
+            }
+        }
+    }
+    val dayFmt = remember { SimpleDateFormat("EEE d MMM", Locale.getDefault()) }
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Text(
+            "Catch-up · " + chan.name,
+            color = Color.White,
+            fontSize = 32.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(textDirection = TextDirection.Content)
+        )
+        Spacer(Modifier.height(6.dp))
+        Text("Shows from the last ${chan.archive} days. Press OK to watch, Back to return.", color = Muted, fontSize = 17.sp)
+        Spacer(Modifier.height(16.dp))
+        val e = err
+        if (loading) {
+            Text("Loading past shows…", color = Muted, fontSize = 22.sp)
+        } else if (e != null) {
+            Text("Could not load catch-up: $e", color = Color(0xFFFF8A80), fontSize = 20.sp)
+        } else if (shows.isEmpty()) {
+            Text("No catch-up shows are available for this channel right now.", color = Muted, fontSize = 20.sp)
+        } else {
+            LazyColumn(Modifier.fillMaxSize(), state = state) {
+                items(shows) { a ->
+                    val key = "cu|" + a.start
+                    val first = a === shows.first()
+                    ArchiveRow(
+                        dayFmt.format(Date(a.start * 1000)) + "  ·  " + timeFmt.format(Date(a.start * 1000)) + "–" + timeFmt.format(Date(a.end * 1000)),
+                        a.title,
+                        restoreKey == key,
+                        onRestored,
+                        if (first) Modifier.focusRequester(firstFr) else Modifier
+                    ) { onPlay(a) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ArchiveRow(time: String, title: String, restore: Boolean, onRestored: () -> Unit, modifier: Modifier, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val fr = remember { FocusRequester() }
+    RestoreFocus(restore, fr, onRestored)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .onFocusChanged { focused = it.isFocused }
+            .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(12.dp))
+            .background(Panel)
+            .focusRequester(fr)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(time, color = Muted, fontSize = 16.sp, modifier = Modifier.width(250.dp))
+        Text(
+            title,
+            color = Color.White,
+            fontSize = 20.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(textDirection = TextDirection.Content),
+            modifier = Modifier.weight(1f)
+        )
     }
 }

@@ -34,7 +34,8 @@ fun AppSettings.hides(kind: String, catId: String, kids: Boolean): Boolean {
     val v = hidden[kind + ":" + catId] ?: 0
     return v == 2 || (kids && v == 1)
 }
-data class Chan(val id: String, val num: Int, val name: String, val cat: String, val icon: String)
+data class Chan(val id: String, val num: Int, val name: String, val cat: String, val icon: String, val archive: Int = 0)
+data class ArchiveItem(val title: String, val start: Long, val end: Long, val startText: String)
 
 object Store {
     private fun prefs(c: Context) = c.getSharedPreferences("iptv", Context.MODE_PRIVATE)
@@ -209,11 +210,40 @@ object ProgressStore {
         }
         prefs(c).edit().putString("p_$profileId", a.toString()).apply()
     }
+
+    fun remove(c: Context, profileId: String, p: Progress) {
+        val rest = all(c, profileId).filter {
+            if (p.item.kind == "episode") {
+                !(it.item.kind == "episode" && it.item.seriesId == p.item.seriesId)
+            } else {
+                !(it.item.kind == p.item.kind && it.item.id == p.item.id)
+            }
+        }
+        val a = JSONArray()
+        rest.forEach { x ->
+            a.put(
+                JSONObject().put("kind", x.item.kind).put("id", x.item.id).put("title", x.item.title)
+                    .put("image", x.item.image).put("ext", x.item.ext).put("seriesId", x.item.seriesId)
+                    .put("season", x.item.season).put("pos", x.pos).put("dur", x.dur).put("at", x.at)
+            )
+        }
+        prefs(c).edit().putString("p_$profileId", a.toString()).apply()
+    }
+}
+
+object PictureStore {
+    private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    fun get(c: Context): Int = prefs(c).getInt("picture", 0)
+
+    fun set(c: Context, v: Int) {
+        prefs(c).edit().putInt("picture", v).apply()
+    }
 }
 
 object Xtream {
     fun vodUrl(l: Login, item: PlayItem): String =
-        base(l.server) + (if (item.kind == "movie") "/movie/" else "/series/") + Uri.encode(l.user) + "/" +
+        if (item.kind == "catchup") item.ext else base(l.server) + (if (item.kind == "movie") "/movie/" else "/series/") + Uri.encode(l.user) + "/" +
             Uri.encode(l.pass) + "/" + item.id + "." + item.ext.ifBlank { "mp4" }
 
     private fun catList(l: Login, action: String): List<Cat> {
@@ -243,6 +273,34 @@ object Xtream {
             Series(o.optString("series_id"), o.optString("name"), o.optString("cover"), o.optString("category_id"),
                 o.optString("plot"), o.optString("last_modified").toLongOrNull() ?: 0L)
         }
+    }
+
+    fun archive(l: Login, streamId: String): List<ArchiveItem> {
+        val j = JSONObject(get(l, "get_simple_data_table&stream_id=" + streamId))
+        val a = j.optJSONArray("epg_listings") ?: return emptyList()
+        val now = System.currentTimeMillis() / 1000
+        val out = mutableListOf<ArchiveItem>()
+        for (i in 0 until a.length()) {
+            val o = a.optJSONObject(i) ?: continue
+            if (o.optInt("has_archive") != 1) continue
+            val start = o.optString("start_timestamp").toLongOrNull() ?: continue
+            val end = o.optString("stop_timestamp").toLongOrNull() ?: continue
+            if (end > now) continue
+            out.add(ArchiveItem(Epg.text(o.optString("title")), start, end, o.optString("start")))
+        }
+        return out.sortedByDescending { it.start }.take(200)
+    }
+
+    fun timeshiftUrl(l: Login, streamId: String, item: ArchiveItem): String {
+        val minutes = ((item.end - item.start) / 60).coerceAtLeast(1L)
+        val parts = item.startText.trim().split(" ")
+        val when0 = if (parts.size >= 2 && parts[0].length == 10) {
+            parts[0] + ":" + parts[1].take(5).replace(":", "-")
+        } else {
+            java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", java.util.Locale.US).format(java.util.Date(item.start * 1000))
+        }
+        return base(l.server) + "/timeshift/" + Uri.encode(l.user) + "/" + Uri.encode(l.pass) + "/" +
+            minutes + "/" + when0 + "/" + streamId + ".ts"
     }
 
     fun shortEpg(l: Login, streamId: String): List<EpgItem> {
@@ -330,7 +388,8 @@ object Xtream {
         val a = JSONArray(get(l, "get_live_streams"))
         return (0 until a.length()).map {
             val o = a.getJSONObject(it)
-            Chan(o.optString("stream_id"), o.optInt("num"), o.optString("name"), o.optString("category_id"), o.optString("stream_icon"))
+            val days = if (o.optInt("tv_archive") == 1) o.optInt("tv_archive_duration").coerceAtLeast(1) else 0
+            Chan(o.optString("stream_id"), o.optInt("num"), o.optString("name"), o.optString("category_id"), o.optString("stream_icon"), days)
         }
     }
 }
