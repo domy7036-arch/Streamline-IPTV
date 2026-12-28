@@ -15,7 +15,9 @@ import java.net.Socket
 import java.net.URLDecoder
 
 object Remote {
-    const val PORT = 8080
+    private val PORTS = listOf(8765, 8766, 8899, 9123)
+    @Volatile
+    private var port = 8765
     private var server: ServerSocket? = null
     private var activity: Activity? = null
     private val main = Handler(Looper.getMainLooper())
@@ -57,7 +59,7 @@ object Remote {
 
     fun link(c: Context): String {
         val ip = address()
-        return if (ip.isEmpty()) "Not connected to Wi-Fi" else "http://$ip:$PORT/" + code(c)
+        return if (ip.isEmpty()) "Not connected to Wi-Fi" else "http://$ip:$port/" + code(c)
     }
 
     @Synchronized
@@ -65,11 +67,16 @@ object Remote {
         activity = a
         if (server != null || !enabled(a)) return
         val code = code(a)
-        val ss = try {
-            ServerSocket(PORT)
-        } catch (e: Exception) {
-            return
+        var opened: ServerSocket? = null
+        for (pt in PORTS) {
+            try {
+                opened = ServerSocket(pt)
+                port = pt
+                break
+            } catch (e: Exception) {
+            }
         }
+        val ss = opened ?: return
         server = ss
         Thread {
             while (!ss.isClosed) {
@@ -182,17 +189,17 @@ object Remote {
 <title>Streamline Remote</title>
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
-body{margin:0;background:#08090C;color:#fff;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:18px 16px 30px;min-height:100vh}
-h1{font-size:20px;letter-spacing:2px;margin:4px 0 14px}h1 span{color:#3D8BFF}
-button{background:#1C202A;color:#fff;border:0;border-radius:16px;font-size:20px;font-weight:600;touch-action:manipulation}
-button:active{background:#3D8BFF;color:#08090C}
+body{margin:0;background:#181E1C;color:#fff;font-family:system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;padding:18px 16px 30px;min-height:100vh}
+h1{font-size:20px;letter-spacing:2px;margin:4px 0 14px}h1 span{color:#F2F3F0}
+button{background:#2A312D;color:#fff;border:0;border-radius:16px;font-size:20px;font-weight:600;touch-action:manipulation}
+button:active{background:#F2F3F0;color:#181E1C}
 .pad{display:grid;grid-template-columns:repeat(3,84px);grid-template-rows:repeat(3,84px);gap:10px;margin:6px 0 14px}
-.pad .ok{background:#3D8BFF;color:#08090C;border-radius:50%}
+.pad .ok{background:#F2F3F0;color:#181E1C;border-radius:50%}
 .row{display:flex;gap:10px;margin-bottom:10px;width:272px}.row button{flex:1;height:56px}
 .nums{display:grid;grid-template-columns:repeat(3,84px);gap:10px;margin:6px 0 16px}.nums button{height:56px}
-.type{width:272px;display:flex;gap:8px}input{flex:1;background:#12151C;border:2px solid #1C202A;border-radius:14px;color:#fff;font-size:18px;padding:12px;user-select:text}
-input:focus{outline:none;border-color:#3D8BFF}.type button{padding:0 16px;height:52px}
-p{color:#A9B0BF;font-size:13px;width:272px;text-align:center;margin:8px 0 0}
+.type{width:272px;display:flex;gap:8px}input{flex:1;background:#20261F;border:2px solid #2A312D;border-radius:14px;color:#fff;font-size:18px;padding:12px;user-select:text}
+input:focus{outline:none;border-color:#F2F3F0}.type button{padding:0 16px;height:52px}
+p{color:#AEB5AE;font-size:13px;width:272px;text-align:center;margin:8px 0 0}
 </style></head><body>
 <h1>STREAM<span>LINE</span></h1>
 <div class="pad">

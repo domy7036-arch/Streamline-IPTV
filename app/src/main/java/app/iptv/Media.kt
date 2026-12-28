@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -111,7 +112,8 @@ class Nav(
     val openCatchup: (Chan, String) -> Unit,
     val openHist: (HistEntry, String) -> Unit,
     val removeHist: (HistEntry) -> Unit,
-    val clearHist: () -> Unit
+    val clearHist: () -> Unit,
+    val onAmbient: (String) -> Unit = {}
 )
 
 fun contList(all: List<Progress>): List<Progress> =
@@ -181,13 +183,19 @@ fun RestoreFocus(active: Boolean, fr: FocusRequester, onDone: () -> Unit) {
 
 @Composable
 fun <T> PosterRow(title: String, key: String, list: List<T>, nav: Nav, card: @Composable (T) -> Unit) {
-    Column(Modifier.padding(bottom = 18.dp)) {
-        Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, style = TextStyle(textDirection = TextDirection.Content))
-        Spacer(Modifier.height(6.dp))
+    Column(Modifier.padding(bottom = 14.dp)) {
+        Text(
+            title,
+            color = Color.White,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            style = TextStyle(textDirection = TextDirection.Content)
+        )
+        Spacer(Modifier.height(8.dp))
         LazyRow(
             state = nav.rows.get(key),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 8.dp)
         ) {
             items(list) { card(it) }
         }
@@ -203,51 +211,56 @@ fun PosterCard(
     restore: Boolean,
     onRestored: () -> Unit,
     onLong: (() -> Unit)?,
+    onFocusImage: (String) -> Unit = {},
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
     val fr = remember { FocusRequester() }
     RestoreFocus(restore, fr, onRestored)
-    Column(Modifier.width(150.dp)) {
+    val s = focusScale(focused, 1.08f)
+    Column(Modifier.width(96.dp)) {
         Box(
             Modifier
-                .size(150.dp, 225.dp)
-                .scale(if (focused) 1.06f else 1f)
-                .clip(RoundedCornerShape(14.dp))
+                .size(96.dp, 144.dp)
+                .scale(s)
+                .clip(RoundedCornerShape(10.dp))
                 .background(Raised)
-                .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(14.dp))
-                .onFocusChanged { focused = it.isFocused }
+                .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(10.dp))
+                .onFocusChanged {
+                    focused = it.isFocused
+                    if (it.isFocused && image.isNotBlank()) onFocusImage(image)
+                }
                 .focusRequester(fr)
                 .okClick(onLong, onClick)
         ) {
             if (image.isNotBlank()) {
                 AsyncImage(model = image, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
-                Text(title.take(1), color = Muted, fontSize = 48.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Center))
+                Text(title.take(1), color = Muted, fontSize = 34.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Center))
             }
             if (fav) {
                 Text(
-                    "★",
+                    "\u2605",
                     color = Blue,
-                    fontSize = 18.sp,
+                    fontSize = 13.sp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .background(Color(0xCC000000), CircleShape)
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                        .padding(5.dp)
+                        .background(Color(0x99000000), CircleShape)
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
                 )
             }
             if (progress != null) {
-                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(5.dp).background(Color(0x66FFFFFF))) {
-                    Box(Modifier.fillMaxWidth(progress).height(5.dp).background(Blue))
+                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color(0x66FFFFFF))) {
+                    Box(Modifier.fillMaxWidth(progress).height(4.dp).background(Blue))
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(7.dp))
         Text(
             title,
-            color = if (focused) Color.White else Muted,
-            fontSize = 15.sp,
+            color = if (focused) Color.White else OnGlassDim,
+            fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             style = TextStyle(textDirection = TextDirection.Content)
@@ -258,7 +271,7 @@ fun PosterCard(
 @Composable
 fun MovieCard(v: Vod, row: String, nav: Nav) {
     val key = row + "|" + v.id
-    PosterCard(v.name, v.icon, null, nav.favs.movie.contains(v.id), nav.restoreKey == key, nav.onRestored, { nav.toggleFav("movie", v.id) }) {
+    PosterCard(v.name, v.icon, null, nav.favs.movie.contains(v.id), nav.restoreKey == key, nav.onRestored, { nav.toggleFav("movie", v.id) }, nav.onAmbient) {
         nav.openMovie(v, key)
     }
 }
@@ -266,7 +279,7 @@ fun MovieCard(v: Vod, row: String, nav: Nav) {
 @Composable
 fun ShowCard(s: Series, row: String, nav: Nav) {
     val key = row + "|" + s.id
-    PosterCard(s.name, s.cover, null, nav.favs.show.contains(s.id), nav.restoreKey == key, nav.onRestored, { nav.toggleFav("show", s.id) }) {
+    PosterCard(s.name, s.cover, null, nav.favs.show.contains(s.id), nav.restoreKey == key, nav.onRestored, { nav.toggleFav("show", s.id) }, nav.onAmbient) {
         nav.openShow(s, key)
     }
 }
@@ -274,7 +287,7 @@ fun ShowCard(s: Series, row: String, nav: Nav) {
 @Composable
 fun ContCard(pr: Progress, row: String, nav: Nav) {
     val key = row + "|" + pr.item.kind + pr.item.id
-    PosterCard(pr.item.title, pr.item.image, frac(pr), false, nav.restoreKey == key, nav.onRestored, { nav.removeCont(pr) }) {
+    PosterCard(pr.item.title, pr.item.image, frac(pr), false, nav.restoreKey == key, nav.onRestored, { nav.removeCont(pr) }, nav.onAmbient) {
         nav.openCont(pr, key)
     }
 }
@@ -289,11 +302,14 @@ fun ChanCard(c: Chan, list: List<Chan>, row: String, nav: Nav) {
         Box(
             Modifier
                 .size(200.dp, 112.dp)
-                .scale(if (focused) 1.06f else 1f)
-                .clip(RoundedCornerShape(14.dp))
+                .scale(focusScale(focused, 1.06f))
+                .clip(RoundedCornerShape(12.dp))
                 .background(Raised)
-                .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(14.dp))
-                .onFocusChanged { focused = it.isFocused }
+                .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(12.dp))
+                .onFocusChanged {
+                    focused = it.isFocused
+                    if (it.isFocused && c.icon.isNotBlank()) nav.onAmbient(c.icon)
+                }
                 .focusRequester(fr)
                 .okClick({ nav.toggleFav("live", c.id) }) { nav.playChan(c, list, key) },
             contentAlignment = Alignment.Center
@@ -304,11 +320,11 @@ fun ChanCard(c: Chan, list: List<Chan>, row: String, nav: Nav) {
                 Text(c.name.take(2), color = Muted, fontSize = 32.sp, fontWeight = FontWeight.Bold)
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(7.dp))
         Text(
             c.name,
-            color = if (focused) Color.White else Muted,
-            fontSize = 15.sp,
+            color = if (focused) Color.White else OnGlassDim,
+            fontSize = 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             style = TextStyle(textDirection = TextDirection.Content)
@@ -317,7 +333,7 @@ fun ChanCard(c: Chan, list: List<Chan>, row: String, nav: Nav) {
 }
 
 @Composable
-fun Banner(featured: List<Vod>, nav: Nav) {
+fun Banner(featured: List<Vod>, nav: Nav, cats: List<Cat> = emptyList()) {
     var idx by remember(featured) { mutableStateOf(0) }
     LaunchedEffect(featured) {
         while (featured.size > 1) {
@@ -328,41 +344,46 @@ fun Banner(featured: List<Vod>, nav: Nav) {
     val v = featured[idx.coerceIn(0, featured.size - 1)]
     val playFr = remember { FocusRequester() }
     val infoFr = remember { FocusRequester() }
+    val favFr = remember { FocusRequester() }
     RestoreFocus(nav.restoreKey == "banner|play", playFr, nav.onRestored)
     RestoreFocus(nav.restoreKey == "banner|info", infoFr, nav.onRestored)
-    Box(
-        Modifier
-            .padding(bottom = 22.dp)
-            .fillMaxWidth()
-            .height(270.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF1A2236), Ink)))
-    ) {
-        AsyncImage(model = v.icon, contentDescription = null, contentScale = ContentScale.Crop, alpha = 0.22f, modifier = Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Ink, Color(0xCC08090C), Color.Transparent))))
-        Row(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 22.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("New this week", color = Blue, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    v.name,
-                    color = Color.White,
-                    fontSize = 36.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    style = TextStyle(textDirection = TextDirection.Content)
-                )
-                Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    PrimaryButton("Play", Modifier.focusRequester(playFr)) { nav.playMovie(v) }
-                    PrimaryButton("More info", Modifier.focusRequester(infoFr)) { nav.openMovie(v, "banner|info") }
-                }
-            }
-            Spacer(Modifier.width(24.dp))
-            Box(Modifier.size(150.dp, 225.dp).clip(RoundedCornerShape(16.dp)).background(Raised)) {
-                AsyncImage(model = v.icon, contentDescription = v.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            }
+    val catName = cats.firstOrNull { it.id == v.cat }?.name ?: ""
+    val isFav = nav.favs.movie.contains(v.id)
+    LaunchedEffect(v.id, v.icon) {
+        if (v.icon.isNotBlank()) nav.onAmbient(v.icon)
+    }
+    Column(Modifier.fillMaxWidth().padding(bottom = 26.dp)) {
+        Text(
+            "New this week",
+            color = OnGlassDim,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.5.sp
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            v.name,
+            color = Color.White,
+            fontSize = 44.sp,
+            lineHeight = 46.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            style = TextStyle(textDirection = TextDirection.Content)
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            (if (catName.isNotBlank()) catName + "   \u2022   " else "") + "Movie",
+            color = OnGlass,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            style = TextStyle(textDirection = TextDirection.Content)
+        )
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            HeroPlay("Play", Modifier.focusRequester(playFr)) { nav.playMovie(v) }
+            HeroCircle(if (isFav) "\u2605" else "+", Modifier.focusRequester(favFr)) { nav.toggleFav("movie", v.id) }
+            HeroCircle("i", Modifier.focusRequester(infoFr)) { nav.openMovie(v, "banner|info") }
         }
     }
 }
@@ -370,10 +391,24 @@ fun Banner(featured: List<Vod>, nav: Nav) {
 @Composable
 fun HomeFeed(m: MediaState, state: LazyListState, nav: Nav) {
     val recentMovies = remember(m.vods) { m.vods.sortedByDescending { it.added }.take(20) }
-    val recentShows = remember(m.series) { m.series.sortedByDescending { it.modified }.take(20) }
     val featured = remember(recentMovies) { recentMovies.filter { it.icon.isNotBlank() }.take(5) }
+    val recentAll = remember(m.vods, m.series) {
+        val mix = ArrayList<Any>(m.vods.size + m.series.size)
+        m.vods.forEach { mix.add(it) }
+        m.series.forEach { mix.add(it) }
+        fun stampOf(x: Any): Long = when (x) {
+            is Vod -> x.added
+            is Series -> x.modified
+            else -> 0L
+        }
+        if (mix.any { stampOf(it) > 0L }) {
+            mix.sortedByDescending { stampOf(it) }.take(10)
+        } else {
+            mix.takeLast(10).reversed()
+        }
+    }
     LazyColumn(Modifier.fillMaxSize(), state = state) {
-        if (featured.isNotEmpty()) item { Banner(featured, nav) }
+        if (featured.isNotEmpty()) item { Banner(featured, nav, m.vodCats) }
         if (m.cont.isNotEmpty()) item {
             PosterRow("Continue watching  ·  hold OK to remove", "home:cont", m.cont, nav) { ContCard(it, "home:cont", nav) }
         }
@@ -388,11 +423,14 @@ fun HomeFeed(m: MediaState, state: LazyListState, nav: Nav) {
         if (m.recentChans.isNotEmpty()) item {
             PosterRow("Last watched channels", "home:ch", m.recentChans, nav) { ChanCard(it, m.recentChans, "home:ch", nav) }
         }
-        if (recentMovies.isNotEmpty()) item {
-            PosterRow("Recently added movies", "home:movies", recentMovies, nav) { MovieCard(it, "home:movies", nav) }
-        }
-        if (recentShows.isNotEmpty()) item {
-            PosterRow("Recently added shows", "home:shows", recentShows, nav) { ShowCard(it, "home:shows", nav) }
+        if (recentAll.isNotEmpty()) item {
+            PosterRow("Recently added", "home:recent", recentAll, nav) { one ->
+                when (one) {
+                    is Vod -> MovieCard(one, "home:recent", nav)
+                    is Series -> ShowCard(one, "home:recent", nav)
+                    else -> Unit
+                }
+            }
         }
         if (m.loading && m.vods.isEmpty()) item { Text("Loading movies and shows…", color = Muted, fontSize = 20.sp) }
         val e = m.err
@@ -401,7 +439,41 @@ fun HomeFeed(m: MediaState, state: LazyListState, nav: Nav) {
 }
 
 @Composable
-fun MoviesScreen(m: MediaState, state: LazyListState, nav: Nav) {
+fun ScreenHeader(title: String, count: Int, grid: Boolean, onGrid: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+        Text("   " + count, color = Muted, fontSize = 13.sp)
+        Spacer(Modifier.weight(1f))
+        GlassBar {
+            TabPill("Rows", !grid) { onGrid(false) }
+            TabPill("Grid", grid) { onGrid(true) }
+        }
+    }
+}
+
+@Composable
+fun <T> CategoryChips(cats: List<Cat>, sel: String, onSel: (String) -> Unit, labelOf: (Cat) -> String) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(vertical = 8.dp)
+    ) {
+        item { TabPill("★ Favorites", sel == FAV) { onSel(FAV) } }
+        item { TabPill("All", sel == "") { onSel("") } }
+        items(cats) { c -> TabPill(labelOf(c), sel == c.id) { onSel(c.id) } }
+    }
+}
+
+@Composable
+fun MoviesScreen(
+    m: MediaState,
+    state: LazyListState,
+    nav: Nav,
+    grid: Boolean,
+    onGrid: (Boolean) -> Unit
+) {
     if (m.loading && m.vods.isEmpty()) {
         Text("Loading movies…", color = Muted, fontSize = 24.sp)
     } else if (m.err != null && m.vods.isEmpty()) {
@@ -413,30 +485,72 @@ fun MoviesScreen(m: MediaState, state: LazyListState, nav: Nav) {
         val favSet = nav.favs.movie
         val favList = remember(m.vods, favSet) { m.vods.filter { favSet.contains(it.id) } }
         val cont = m.cont.filter { it.item.kind == "movie" }
-        LazyColumn(Modifier.fillMaxSize(), state = state) {
-            if (favList.isNotEmpty()) {
-                item { PosterRow("My favorites", "movies:fav", favList, nav) { MovieCard(it, "movies:fav", nav) } }
+        Column(Modifier.fillMaxSize()) {
+            ScreenHeader("Movies", m.vods.size, grid, onGrid)
+            if (grid) {
+                MovieGrid(m.vods, m.vodCats, favSet, nav)
             } else {
-                item { Hint("Tip: hold OK on any movie to add it to My favorites.") }
-            }
-            if (cont.isNotEmpty()) item {
-                PosterRow("Continue watching  ·  hold OK to remove", "movies:cont", cont, nav) { ContCard(it, "movies:cont", nav) }
-            }
-            val bm = m.becMovie
-            if (bm != null) item {
-                PosterRow("Because you watched " + bm.first, "movies:bec", bm.second, nav) { MovieCard(it, "movies:bec", nav) }
-            }
-            item { PosterRow("Recently added", "movies:recent", recent, nav) { MovieCard(it, "movies:recent", nav) } }
-            items(rows) { r ->
-                val key = "movies:" + r.first.id
-                PosterRow(r.first.name, key, r.second, nav) { MovieCard(it, key, nav) }
+                LazyColumn(Modifier.fillMaxSize(), state = state) {
+                    if (favList.isNotEmpty()) {
+                        item { PosterRow("My favorites", "movies:fav", favList, nav) { MovieCard(it, "movies:fav", nav) } }
+                    } else {
+                        item { Hint("Tip: hold OK on any movie to add it to My favorites.") }
+                    }
+                    if (cont.isNotEmpty()) item {
+                        PosterRow("Continue watching  ·  hold OK to remove", "movies:cont", cont, nav) { ContCard(it, "movies:cont", nav) }
+                    }
+                    val bm = m.becMovie
+                    if (bm != null) item {
+                        PosterRow("Because you watched " + bm.first, "movies:bec", bm.second, nav) { MovieCard(it, "movies:bec", nav) }
+                    }
+                    item { PosterRow("Recently added", "movies:recent", recent, nav) { MovieCard(it, "movies:recent", nav) } }
+                    items(rows) { r ->
+                        val key = "movies:" + r.first.id
+                        PosterRow(r.first.name, key, r.second, nav) { MovieCard(it, key, nav) }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-fun ShowsScreen(m: MediaState, state: LazyListState, nav: Nav) {
+fun MovieGrid(vods: List<Vod>, cats: List<Cat>, favs: Set<String>, nav: Nav) {
+    var sel by remember { mutableStateOf("") }
+    val shown = remember(vods, sel, favs) {
+        when (sel) {
+            "" -> vods
+            FAV -> vods.filter { favs.contains(it.id) }
+            else -> vods.filter { it.cat == sel }
+        }
+    }
+    val gs = rememberLazyGridState()
+    Column(Modifier.fillMaxSize()) {
+        CategoryChips(cats, sel, { sel = it }) { it.name }
+        if (shown.isEmpty()) {
+            Text("Nothing here yet.", color = Muted, fontSize = 18.sp)
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(7),
+                state = gs,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(bottom = 30.dp)
+            ) {
+                items(shown, key = { it.id }) { v -> MovieCard(v, "movies:grid", nav) }
+            }
+        }
+    }
+}
+
+@Composable
+fun ShowsScreen(
+    m: MediaState,
+    state: LazyListState,
+    nav: Nav,
+    grid: Boolean,
+    onGrid: (Boolean) -> Unit
+) {
     if (m.loading && m.series.isEmpty()) {
         Text("Loading shows…", color = Muted, fontSize = 24.sp)
     } else if (m.err != null && m.series.isEmpty()) {
@@ -448,23 +562,59 @@ fun ShowsScreen(m: MediaState, state: LazyListState, nav: Nav) {
         val favSet = nav.favs.show
         val favList = remember(m.series, favSet) { m.series.filter { favSet.contains(it.id) } }
         val cont = m.cont.filter { it.item.kind == "episode" }
-        LazyColumn(Modifier.fillMaxSize(), state = state) {
-            if (favList.isNotEmpty()) {
-                item { PosterRow("My favorites", "shows:fav", favList, nav) { ShowCard(it, "shows:fav", nav) } }
+        Column(Modifier.fillMaxSize()) {
+            ScreenHeader("Shows", m.series.size, grid, onGrid)
+            if (grid) {
+                ShowGrid(m.series, m.serCats, favSet, nav)
             } else {
-                item { Hint("Tip: hold OK on any show to add it to My favorites.") }
+                LazyColumn(Modifier.fillMaxSize(), state = state) {
+                    if (favList.isNotEmpty()) {
+                        item { PosterRow("My favorites", "shows:fav", favList, nav) { ShowCard(it, "shows:fav", nav) } }
+                    } else {
+                        item { Hint("Tip: hold OK on any show to add it to My favorites.") }
+                    }
+                    if (cont.isNotEmpty()) item {
+                        PosterRow("Continue watching  ·  hold OK to remove", "shows:cont", cont, nav) { ContCard(it, "shows:cont", nav) }
+                    }
+                    val bs = m.becShow
+                    if (bs != null) item {
+                        PosterRow("Because you watched " + bs.first, "shows:bec", bs.second, nav) { ShowCard(it, "shows:bec", nav) }
+                    }
+                    item { PosterRow("Recently added", "shows:recent", recent, nav) { ShowCard(it, "shows:recent", nav) } }
+                    items(rows) { r ->
+                        val key = "shows:" + r.first.id
+                        PosterRow(r.first.name, key, r.second, nav) { ShowCard(it, key, nav) }
+                    }
+                }
             }
-            if (cont.isNotEmpty()) item {
-                PosterRow("Continue watching  ·  hold OK to remove", "shows:cont", cont, nav) { ContCard(it, "shows:cont", nav) }
-            }
-            val bs = m.becShow
-            if (bs != null) item {
-                PosterRow("Because you watched " + bs.first, "shows:bec", bs.second, nav) { ShowCard(it, "shows:bec", nav) }
-            }
-            item { PosterRow("Recently added", "shows:recent", recent, nav) { ShowCard(it, "shows:recent", nav) } }
-            items(rows) { r ->
-                val key = "shows:" + r.first.id
-                PosterRow(r.first.name, key, r.second, nav) { ShowCard(it, key, nav) }
+        }
+    }
+}
+
+@Composable
+fun ShowGrid(series: List<Series>, cats: List<Cat>, favs: Set<String>, nav: Nav) {
+    var sel by remember { mutableStateOf("") }
+    val shown = remember(series, sel, favs) {
+        when (sel) {
+            "" -> series
+            FAV -> series.filter { favs.contains(it.id) }
+            else -> series.filter { it.cat == sel }
+        }
+    }
+    val gs = rememberLazyGridState()
+    Column(Modifier.fillMaxSize()) {
+        CategoryChips(cats, sel, { sel = it }) { it.name }
+        if (shown.isEmpty()) {
+            Text("Nothing here yet.", color = Muted, fontSize = 18.sp)
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(7),
+                state = gs,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(bottom = 30.dp)
+            ) {
+                items(shown, key = { it.id }) { v -> ShowCard(v, "shows:grid", nav) }
             }
         }
     }
@@ -800,7 +950,7 @@ fun ShowDetails(
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(shown) { ep ->
                         val pr = prog[ep.id]
-                        EpisodeRow(ep, pr, ep.id == restoreEp, onRestored) { onPlay(ep, eps, pr?.pos ?: 0L) }
+                        EpisodeRow(ep, pr, ep.id == restoreEp, onRestored, s.cover) { onPlay(ep, eps, pr?.pos ?: 0L) }
                     }
                 }
             }
@@ -809,39 +959,105 @@ fun ShowDetails(
 }
 
 @Composable
-fun EpisodeRow(ep: Episode, p: Progress?, restore: Boolean, onRestored: () -> Unit, onClick: () -> Unit) {
+fun EpisodeRow(
+    ep: Episode,
+    p: Progress?,
+    restore: Boolean,
+    onRestored: () -> Unit,
+    cover: String = "",
+    onClick: () -> Unit
+) {
     var focused by remember { mutableStateOf(false) }
     val fr = remember { FocusRequester() }
     RestoreFocus(restore, fr, onRestored)
-    Column(
+    val sc = focusScale(focused, 1.02f)
+    val img = ep.image.ifBlank { cover }
+    Row(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .padding(vertical = 5.dp)
+            .scale(sc)
+            .clip(RoundedCornerShape(16.dp))
             .onFocusChanged { focused = it.isFocused }
-            .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(12.dp))
-            .background(Panel)
+            .border(
+                if (focused) 2.dp else 1.dp,
+                if (focused) Blue else Color(0x1AFFFFFF),
+                RoundedCornerShape(16.dp)
+            )
+            .background(if (focused) GlassFill else Panel)
             .focusRequester(fr)
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 14.dp)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("E${ep.num}", color = Muted, fontSize = 18.sp, modifier = Modifier.width(64.dp))
+        Box(
+            Modifier
+                .size(200.dp, 116.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(Raised)
+        ) {
+            if (img.isNotBlank()) {
+                AsyncImage(
+                    model = img,
+                    contentDescription = ep.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    ep.title.take(1),
+                    color = Muted,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+            Text(
+                "E${ep.num}",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .background(Color(0xCC101014), RoundedCornerShape(50))
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            )
+        }
+        Spacer(Modifier.width(18.dp))
+        Column(Modifier.weight(1f)) {
             Text(
                 ep.title,
                 color = Color.White,
-                fontSize = 20.sp,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                style = TextStyle(textDirection = TextDirection.Content),
-                modifier = Modifier.weight(1f)
+                style = TextStyle(textDirection = TextDirection.Content)
             )
-            if (p != null) Text(fmt(p.pos), color = Muted, fontSize = 15.sp)
-        }
-        if (p != null && p.dur > 0) {
-            Spacer(Modifier.height(8.dp))
-            Box(Modifier.fillMaxWidth().height(4.dp).background(Color(0x33FFFFFF))) {
-                Box(Modifier.fillMaxWidth(frac(p)).height(4.dp).background(Blue))
+            Spacer(Modifier.height(5.dp))
+            Text(
+                "Season " + ep.season + "  ·  Episode " + ep.num + (if (p != null) "  ·  " + fmt(p.pos) else ""),
+                color = Muted,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (p != null && p.dur > 0) {
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth(0.75f)
+                        .height(4.dp)
+                        .background(Color(0x33FFFFFF), RoundedCornerShape(2.dp))
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(frac(p))
+                            .height(4.dp)
+                            .background(Blue, RoundedCornerShape(2.dp))
+                    )
+                }
             }
         }
     }

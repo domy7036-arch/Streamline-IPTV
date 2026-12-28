@@ -66,6 +66,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+// Locked palette: black and electric blue. Only the ambient glow moves.
 val Ink = Color(0xFF08090C)
 val Blue = Color(0xFF3D8BFF)
 val Muted = Color(0xFFA9B0BF)
@@ -327,6 +328,15 @@ fun App() {
         }
     }
 
+    var ambient by remember { mutableStateOf(Color(0xFF16202E)) }
+    var ambientUrl by remember { mutableStateOf("") }
+    var moviesGrid by remember { mutableStateOf(false) }
+    var showsGrid by remember { mutableStateOf(false) }
+    LaunchedEffect(ambientUrl) {
+        delay(200)
+        val c = ambientOf(ambientUrl)
+        if (c != null) ambient = c
+    }
     val nav = Nav(
         restoreKey = restoreKey,
         onRestored = { restoreKey = null },
@@ -410,7 +420,8 @@ fun App() {
         openCatchup = { c, from ->
             catchupFrom = from
             catchupChan = c
-        }
+        },
+        onAmbient = { ambientUrl = it }
     )
 
     var numBuf by remember { mutableStateOf("") }
@@ -476,6 +487,10 @@ fun App() {
     val mo = movieOpen
     val so = showOpen
     val sk = searchKind
+    LaunchedEffect(mo?.id, so?.id) {
+        val u = mo?.icon?.takeIf { it.isNotBlank() } ?: so?.cover?.takeIf { it.isNotBlank() }
+        if (u != null) ambientUrl = u
+    }
     val pf = pinFor
     Box(
         Modifier
@@ -569,7 +584,9 @@ fun App() {
                 }
             )
         } else {
-            Box(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp)) {
+            Box(Modifier.fillMaxSize()) {
+                Backdrop(ambient)
+                Box(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp)) {
                 when {
                     l == null -> LoginScreen { login = it }
                     pf != null -> PinPad(
@@ -658,7 +675,11 @@ fun App() {
                             query = ""
                             searchKind = it
                         },
-                        onSettings = { needPin("settings") }
+                        onSettings = { needPin("settings") },
+                        moviesGrid = moviesGrid,
+                        onMoviesGrid = { moviesGrid = it },
+                        showsGrid = showsGrid,
+                        onShowsGrid = { showsGrid = it }
                     )
                     mode == "edit" -> ProfileEditor(
                         target = editTarget,
@@ -713,6 +734,7 @@ fun App() {
                             }
                         }
                     )
+                }
                 }
             }
         }
@@ -842,15 +864,18 @@ fun Field(label: String, value: String, onChange: (String) -> Unit, secret: Bool
 @Composable
 fun PrimaryButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
+    val s = focusScale(focused, 1.05f)
     Box(
         modifier
+            .scale(s)
             .onFocusChanged { focused = it.isFocused }
             .clip(RoundedCornerShape(50))
-            .background(if (focused) Blue else Raised)
+            .background(if (focused) Blue else GlassFill)
+            .border(1.dp, if (focused) Color.White else GlassLine, RoundedCornerShape(50))
             .clickable(onClick = onClick)
-            .padding(horizontal = 32.dp, vertical = 14.dp)
+            .padding(horizontal = 26.dp, vertical = 12.dp)
     ) {
-        Text(label, color = if (focused) Ink else Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = if (focused) Ink else Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -979,32 +1004,39 @@ fun Home(
     nav: Nav,
     onRefresh: () -> Unit,
     onSearch: (String) -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    moviesGrid: Boolean,
+    onMoviesGrid: (Boolean) -> Unit,
+    showsGrid: Boolean,
+    onShowsGrid: (Boolean) -> Unit
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf("Home", "Live TV", "Shows", "Movies", "History").forEach { t -> TabPill(t, t == tab) { onTab(t) } }
-            Spacer(Modifier.weight(1f))
-            if (loading || media.loading) Text("Updating…", color = Muted, fontSize = 16.sp)
-            if (tab != "Home" && tab != "History") {
-                TabPill("Search", false) {
-                    onSearch(
-                        when (tab) {
-                            "Live TV" -> "live"
-                            "Shows" -> "show"
-                            else -> "movie"
-                        }
-                    )
+        Box(Modifier.fillMaxWidth()) {
+            GlassBar(Modifier.align(Alignment.Center)) {
+                listOf("Home", "Live TV", "Shows", "Movies", "History").forEach { t -> TabPill(t, t == tab) { onTab(t) } }
+                if (tab != "Home" && tab != "History") {
+                    TabPill("Search", false) {
+                        onSearch(
+                            when (tab) {
+                                "Live TV" -> "live"
+                                "Shows" -> "show"
+                                else -> "movie"
+                            }
+                        )
+                    }
                 }
+                TabPill("Refresh", false) { onRefresh() }
+                if (!profile.kids) TabPill("Settings", false) { onSettings() }
             }
-            TabPill("Refresh", false) { onRefresh() }
-            if (!profile.kids) TabPill("Settings", false) { onSettings() }
+            if (loading || media.loading) {
+                Text("Updating…", color = OnGlassDim, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterStart))
+            }
         }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(12.dp))
         when (tab) {
             "Live TV" -> LiveScreen(cats, chans, loading, err, sel, onSel, chanState, catState, nav)
-            "Movies" -> MoviesScreen(media, moviesState, nav)
-            "Shows" -> ShowsScreen(media, showsState, nav)
+            "Movies" -> MoviesScreen(media, moviesState, nav, moviesGrid, onMoviesGrid)
+            "Shows" -> ShowsScreen(media, showsState, nav, showsGrid, onShowsGrid)
             "History" -> HistoryScreen(media.history, histState, nav)
             else -> HomeFeed(media, homeState, nav)
         }
@@ -1014,17 +1046,23 @@ fun Home(
 @Composable
 fun TabPill(label: String, selected: Boolean, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val bg = if (focused) Blue else Color.Transparent
-    val fg = if (focused) Ink else if (selected) Color.White else Muted
+    val s = focusScale(focused, 1.06f)
+    val on = focused || selected
     Box(
         Modifier
+            .scale(s)
             .onFocusChanged { focused = it.isFocused }
             .clip(RoundedCornerShape(50))
-            .background(bg)
+            .background(if (on) Blue else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .padding(horizontal = 15.dp, vertical = 7.dp)
     ) {
-        Text(label, color = fg, fontSize = 18.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+        Text(
+            label,
+            color = if (on) Ink else OnGlass,
+            fontSize = 14.sp,
+            fontWeight = if (on) FontWeight.Bold else FontWeight.Medium
+        )
     }
 }
 
@@ -1053,6 +1091,15 @@ fun LiveScreen(
                 else -> chans.filter { it.cat == sel }
             }
         }
+        var focusChan by remember { mutableStateOf<Chan?>(null) }
+        LaunchedEffect(list) {
+            if (list.none { it.id == focusChan?.id }) focusChan = list.firstOrNull()
+        }
+        val heroChan = focusChan ?: list.firstOrNull()
+        LaunchedEffect(heroChan?.id, heroChan?.icon) {
+            val h = heroChan
+            if (h != null && h.icon.isNotBlank()) nav.onAmbient(h.icon)
+        }
         val rk = nav.restoreKey
         LaunchedEffect(rk) {
             if (rk != null && rk.startsWith("live|")) {
@@ -1061,24 +1108,59 @@ fun LiveScreen(
             }
         }
         Row(Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.width(300.dp).fillMaxHeight(), state = catState) {
-                item { CatRow("★ Favorites", sel == FAV) { onSel(FAV) } }
-                item { CatRow("All channels", sel == null) { onSel(null) } }
-                items(cats) { c -> CatRow(c.name, sel == c.id) { onSel(c.id) } }
+            Column(Modifier.width(236.dp).fillMaxHeight()) {
+                Text(
+                    "BROWSE",
+                    color = OnGlassDim,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
+                )
+                LazyColumn(Modifier.fillMaxSize(), state = catState) {
+                    item { CatRow("★ Favorites", sel == FAV) { onSel(FAV) } }
+                    item { CatRow("All channels", sel == null) { onSel(null) } }
+                    items(cats) { c -> CatRow(c.name, sel == c.id) { onSel(c.id) } }
+                }
             }
-            Spacer(Modifier.width(28.dp))
+            Spacer(Modifier.width(26.dp))
             Column(Modifier.weight(1f).fillMaxHeight()) {
+                val h = heroChan
+                if (h != null) {
+                    ChannelHero(h, nav.login, nav.favs.live.contains(h.id)) {
+                        if (list.none { it.id == h.id }) {
+                            nav.playChan(h, chans, "live|" + h.id)
+                        } else {
+                            nav.playChan(h, list, "live|" + h.id)
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
+                    Text(
+                        when (sel) {
+                            null -> "All channels"
+                            FAV -> "Favorites"
+                            else -> cats.firstOrNull { it.id == sel }?.name ?: "Channels"
+                        },
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "   " + list.size + " channels   ·   type a number to jump",
+                        color = OnGlassDim,
+                        fontSize = 12.sp
+                    )
+                }
                 if (sel == FAV && list.isEmpty()) {
-                    Text("No favorite channels yet. Hold OK on any channel to add it here.", color = Muted, fontSize = 20.sp)
-                } else {
-                    Text("Tip: type a channel number on your remote to jump straight to it.", color = Muted, fontSize = 15.sp, modifier = Modifier.padding(bottom = 6.dp))
+                    Text("No favorite channels yet. Hold OK on any channel to add it here.", color = Muted, fontSize = 18.sp)
                 }
                 LazyColumn(Modifier.fillMaxSize(), state = chanState) {
                     items(list) { c ->
                         val key = "live|" + c.id
                         ChanRow(
                             c, favs.contains(c.id), rk == key, nav.onRestored, { nav.toggleFav("live", c.id) }, nav.login,
-                            if (c.archive > 0) ({ nav.openCatchup(c, key) }) else null
+                            if (c.archive > 0) ({ nav.openCatchup(c, key) }) else null,
+                            { focusChan = c }
                         ) {
                             nav.playChan(c, list, key)
                         }
@@ -1090,27 +1172,122 @@ fun LiveScreen(
 }
 
 @Composable
+fun ChannelHero(c: Chan, login: Login?, fav: Boolean, onPlay: () -> Unit) {
+    var epg by remember(c.id) { mutableStateOf(Epg.peek(c.id)) }
+    if (login != null) {
+        LaunchedEffect(c.id) {
+            delay(250)
+            epg = Epg.get(login, c.id)
+        }
+    }
+    val now = epg.firstOrNull()
+    val next = epg.getOrNull(1)
+    val playFr = remember { FocusRequester() }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 16.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(GlassFill)
+            .border(1.dp, GlassLine, RoundedCornerShape(20.dp))
+            .padding(horizontal = 22.dp, vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(160.dp, 96.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Raised),
+            contentAlignment = Alignment.Center
+        ) {
+            if (c.icon.isNotBlank()) {
+                AsyncImage(
+                    model = c.icon,
+                    contentDescription = c.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(12.dp)
+                )
+            } else {
+                Text(c.name.take(2), color = Muted, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(Modifier.width(22.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                (if (c.num > 0) "CHANNEL " + c.num else "NOW PLAYING") + (if (fav) "   ★" else ""),
+                color = Blue,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                c.name,
+                color = Color.White,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(textDirection = TextDirection.Content)
+            )
+            Spacer(Modifier.height(8.dp))
+            if (now != null) {
+                Text(
+                    "Now · " + now.title + "   " + clock(now.start) + "–" + clock(now.end),
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(textDirection = TextDirection.Content)
+                )
+                val total = (now.end - now.start).coerceAtLeast(1L)
+                val done = ((System.currentTimeMillis() / 1000 - now.start).toFloat() / total).coerceIn(0f, 1f)
+                Box(Modifier.padding(top = 6.dp).fillMaxWidth(0.6f).height(4.dp).background(Color(0x33FFFFFF), RoundedCornerShape(2.dp))) {
+                    Box(Modifier.fillMaxWidth(done).height(4.dp).background(Blue, RoundedCornerShape(2.dp)))
+                }
+                if (next != null) {
+                    Text(
+                        "Next · " + next.title + "   " + clock(next.start),
+                        color = Muted,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 6.dp),
+                        style = TextStyle(textDirection = TextDirection.Content)
+                    )
+                }
+            } else {
+                Text("No guide information for this channel", color = Muted, fontSize = 13.sp)
+            }
+        }
+        Spacer(Modifier.width(18.dp))
+        HeroPlay("Watch", Modifier.focusRequester(playFr), onPlay)
+    }
+}
+
+@Composable
 fun CatRow(label: String, selected: Boolean, onFocus: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Box(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .padding(vertical = 2.dp)
+            .scale(focusScale(focused, 1.03f))
+            .clip(RoundedCornerShape(50))
             .onFocusChanged {
                 focused = it.isFocused
                 if (it.isFocused) onFocus()
             }
-            .background(if (focused) Blue else if (selected) Color(0x333D8BFF) else Color.Transparent)
+            .background(if (focused) Blue else if (selected) GlassFill else Color.Transparent)
+            .border(if (focused) 2.dp else 0.dp, Color.White, RoundedCornerShape(50))
             .clickable { onFocus() }
-            .padding(horizontal = 18.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
         Text(
             label,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             color = if (focused) Ink else if (selected) Color.White else Muted,
-            fontSize = 20.sp,
+            fontSize = 17.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             style = TextStyle(textDirection = TextDirection.Content)
         )
@@ -1128,6 +1305,7 @@ fun ChanRow(
     onLong: (() -> Unit)?,
     login: Login?,
     onCatchup: (() -> Unit)?,
+    onFocusChan: (Chan) -> Unit = {},
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -1146,10 +1324,14 @@ fun ChanRow(
         Modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .onFocusChanged { focused = it.isFocused }
-            .border(if (focused) 3.dp else 0.dp, Blue, RoundedCornerShape(12.dp))
-            .background(Panel)
+            .scale(focusScale(focused, 1.015f))
+            .clip(RoundedCornerShape(14.dp))
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocusChan(c)
+            }
+            .border(if (focused) 2.dp else 0.dp, Blue, RoundedCornerShape(14.dp))
+            .background(if (focused) GlassFill else Panel)
             .focusRequester(fr)
             .onPreviewKeyEvent { e ->
                 if (onCatchup != null && e.key == Key.DirectionRight) {
@@ -1163,10 +1345,24 @@ fun ChanRow(
             .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("${c.num}", color = Muted, fontSize = 18.sp, modifier = Modifier.width(56.dp))
-        Box(Modifier.size(56.dp, 36.dp), contentAlignment = Alignment.Center) {
+        Text(
+            "${c.num}",
+            color = if (focused) Blue else Muted,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.width(46.dp)
+        )
+        Box(
+            Modifier
+                .size(76.dp, 50.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (focused) Color(0x1FFFFFFF) else Raised),
+            contentAlignment = Alignment.Center
+        ) {
             if (c.icon.isNotBlank()) {
-                AsyncImage(model = c.icon, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                AsyncImage(model = c.icon, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(6.dp))
+            } else {
+                Text(c.name.take(2), color = Muted, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
         }
         Spacer(Modifier.width(14.dp))
