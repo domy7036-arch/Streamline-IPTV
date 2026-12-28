@@ -96,6 +96,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun App() {
     val ctx = LocalContext.current
+    // One APK. TV installs keep the original layout; phones and tablets get the touch layout.
+    if (!isTvInstall(ctx)) {
+        PhoneApp()
+        return
+    }
     var login by remember { mutableStateOf(Store.load(ctx)) }
     var profiles by remember { mutableStateOf(ProfileStore.load(ctx)) }
     var profile by remember { mutableStateOf<Profile?>(null) }
