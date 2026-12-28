@@ -455,7 +455,7 @@ fun ScreenHeader(title: String, count: Int, grid: Boolean, onGrid: (Boolean) -> 
 }
 
 @Composable
-fun <T> CategoryChips(cats: List<Cat>, sel: String, onSel: (String) -> Unit, labelOf: (Cat) -> String) {
+fun CategoryChips(cats: List<Cat>, sel: String, onSel: (String) -> Unit, labelOf: (Cat) -> String) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(vertical = 8.dp)
