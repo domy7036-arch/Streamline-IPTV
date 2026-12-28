@@ -47,7 +47,9 @@ import kotlinx.coroutines.withContext
 @Composable
 fun PhoneChips(labels: List<Pair<String, String>>, sel: String, onSel: (String) -> Unit) {
     LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(labels) { (id, name) ->
+        items(labels) { pair: Pair<String, String> ->
+            val id = pair.first
+            val name = pair.second
             val on = id == sel
             Box(
                 Modifier.height(32.dp).clip(RoundedCornerShape(16.dp))
@@ -531,7 +533,8 @@ fun PhoneShowDetail(data: PhoneData, nav: PhoneNav, s: Series, pid: String) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     val first = shown.firstOrNull()
                     if (first != null) {
-                        val target = last?.item ?: first
+                        val target: PlayItem = last?.item
+                            ?: PlayItem("episode", first.id, first.title, first.image, first.ext, s.id, first.season)
                         val start = if (last != null && last.dur > 0 && last.pos < last.dur - 20000) last.pos else 0L
                         Box(
                             Modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(Blue)
@@ -789,12 +792,13 @@ fun PhonePlayer(
         ) {
             Text("‹", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         }
-        if (problem != null) {
+        val trouble = problem
+        if (trouble != null) {
             Column(
                 Modifier.align(Alignment.Center).padding(28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(problem!!, color = OnGlass, fontSize = 14.sp, lineHeight = 20.sp)
+                Text(trouble, color = OnGlass, fontSize = 14.sp, lineHeight = 20.sp)
                 Spacer(Modifier.height(16.dp))
                 PhoneButton("Close", filled = false, onClick = onExit)
             }

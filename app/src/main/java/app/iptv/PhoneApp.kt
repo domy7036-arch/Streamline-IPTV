@@ -35,6 +35,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 // One codebase, one APK. A TV install (leanback feature or television UI mode) keeps the
@@ -93,6 +94,7 @@ fun PhoneApp() {
     var settings by remember { mutableStateOf(SettingsStore.load(ctx)) }
     var screen by remember { mutableStateOf("home") }
     var ambient by remember { mutableStateOf(Blue) }
+    var ambientUrl by remember { mutableStateOf("") }
     var movie by remember { mutableStateOf<Vod?>(null) }
     var show by remember { mutableStateOf<Series?>(null) }
     var chan by remember { mutableStateOf<Chan?>(null) }
@@ -110,6 +112,13 @@ fun PhoneApp() {
     var err by remember { mutableStateOf<String?>(null) }
     var updated by remember { mutableStateOf("") }
     var reload by remember { mutableStateOf(0) }
+
+    LaunchedEffect(ambientUrl) {
+        if (ambientUrl.isBlank()) return@LaunchedEffect
+        delay(180)
+        val c = ambientOf(ambientUrl)
+        if (c != null) ambient = c
+    }
 
     LaunchedEffect(login, reload) {
         val l = login ?: return@LaunchedEffect
@@ -191,7 +200,7 @@ fun PhoneApp() {
                 "episode" -> series.firstOrNull { it.id == h.seriesId }?.let { show = it }
             }
         },
-        ambient = { ambient = ambientOf(it) },
+        ambient = { ambientUrl = it },
         favs = favs,
         toggleFav = { k, id -> toggle(k, id) }
     )
@@ -211,9 +220,10 @@ fun PhoneApp() {
                 onProfilesChanged = { list -> profiles = list; ProfileStore.save(ctx, list) }
             )
             data != null -> {
-                if (playing != null) {
+                val now = playing
+                if (now != null) {
                     PhonePlayer(
-                        play = playing!!,
+                        play = now,
                         settings = settings,
                         onExit = { playing = null; progVersion += 1 },
                         onProgress = { item, pos, dur ->
@@ -287,11 +297,12 @@ fun PhoneProfileGate(
             pinSet = settings.pin.isNotBlank(),
             onSave = { name, color, kids, locked ->
                 val cur = profiles.toMutableList()
-                if (target == null) {
+                val t = target
+                if (t == null) {
                     cur.add(Profile("p" + (System.currentTimeMillis() % 100000), name.ifBlank { "Profile" }, color, kids, locked))
                 } else {
-                    val i = cur.indexOfFirst { it.id == target!!.id }
-                    if (i >= 0) cur[i] = target!!.copy(name = name.ifBlank { "Profile" }, color = color, kids = kids, locked = locked)
+                    val i = cur.indexOfFirst { it.id == t.id }
+                    if (i >= 0) cur[i] = t.copy(name = name.ifBlank { "Profile" }, color = color, kids = kids, locked = locked)
                 }
                 onProfilesChanged(cur)
                 adding = false
@@ -554,7 +565,7 @@ fun PhoneShell(
 }
 
 @Composable
-fun PhoneTopBar(title: String?, trailing: @Composable (() -> Unit)? = null) {
+fun PhoneTopBar(title: String? = null, trailing: @Composable () -> Unit = {}) {
     Row(
         Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -565,7 +576,7 @@ fun PhoneTopBar(title: String?, trailing: @Composable (() -> Unit)? = null) {
             Text(title, color = Muted, fontSize = 13.sp)
         }
         Spacer(Modifier.weight(1f))
-        trailing?.invoke()
+        trailing()
     }
 }
 
